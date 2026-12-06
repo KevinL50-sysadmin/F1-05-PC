@@ -1,0 +1,354 @@
+diff --git a/ps2xRuntime/include/ps2_options.h b/ps2xRuntime/include/ps2_options.h
+index 7cb3206..51d044d 100644
+--- a/ps2xRuntime/include/ps2_options.h
++++ b/ps2xRuntime/include/ps2_options.h
+@@ -42,8 +42,8 @@ namespace ps2x
+     const std::vector<OptionSpec> &optionSpecs();
+ 
+     // Fase 4 (odd/tasks/sin-extras.md T1): the options of F1 06's PC extras (saltar_intro, daltonismo, tecla_foto, hud,
+-    // tecla_hud, cargas_rapidas, tecla_modo_foto, detalle_coches, distancia_circuito, dificultad_ia, red_*, boton_*;
+-    // fov is not one since F1 05's odd/tasks/opciones-pc.md T10). Without the extras (ps2x::identity::kPcExtras false, ps2_game_identity.h) optionSpecs and
++    // tecla_hud, cargas_rapidas, tecla_modo_foto, detalle_coches, distancia_circuito, dificultad_ia, red_*; fov is not
++    // one since F1 05's odd/tasks/opciones-pc.md T10, nor boton_* since its odd/tasks/controles-pc.md T2). Without the extras (ps2x::identity::kPcExtras false, ps2_game_identity.h) optionSpecs and
+     // gameOptionsPageKeys leave them out: settings.ini has no rows for them and an older file's rows are unknown keys
+     // (a warning each, kept as written by rewriteOptionsText).
+     bool pcExtraOption(std::string_view key);
+@@ -142,7 +142,7 @@ namespace ps2x
+                                           const std::function<const char *(const char *)> &getEnvironment);
+     // False (and nothing changes) for an unknown key, a forced option or a bad value. supersampling under 4 turns
+     // alta_resolucion off (the double resolution output needs 4 samples or more). Controles personalizados T1: a
+-    // driving action's button (gameOptionsPageKeys(6)) held by another action swaps them (false if that one is forced),
++    // driving action's button (the boton_* keys of gameOptionsPageKeys(6)) held by another action swaps them (false if that one is forced),
+     // so two actions never share a button; makeOptionsMenuModel, parseOptions and the resets keep that too.
+     bool setMenuOption(OptionsMenuModel &model, const std::string &key, const std::string &value);
+     // Back to the saved values, or to the defaults of the mode (not saved yet); forced options do not change.
+@@ -153,7 +153,7 @@ namespace ps2x
+     void resetMenuOptionsToDefaults(OptionsMenuModel &model, const std::vector<std::string> &keys);
+     // Nativizacion T7: the options of each page of the game's OPTIONS that has a DEFAULT VALUES row (1 PC GRAPHICS in
+     // the main menu, 2 PC SETTINGS, 3 PC DISPLAY, 4 PC NETPLAY, 6 PC CONTROLS; src/f1_overrides.cpp); empty for any
+-    // other page (5 is the PC OPTIONS list).
++    // other page (5 is the PC OPTIONS list). F1 05 controles-pc T2: 6 is the six driving buttons and zona_muerta.
+     const std::vector<std::string> &gameOptionsPageKeys(int page);
+     // Nativizacion T6: red_puerto, red_calidad and red_publicas apply when the host starts, so they are fixed while it
+     // runs or is asked to start (hosting): the game's OPTIONS > PC NETPLAY page cannot change them (nor the test-only
+diff --git a/ps2xRuntime/src/lib/ps2_options.cpp b/ps2xRuntime/src/lib/ps2_options.cpp
+index de6ca83..79c75f4 100644
+--- a/ps2xRuntime/src/lib/ps2_options.cpp
++++ b/ps2xRuntime/src/lib/ps2_options.cpp
+@@ -79,11 +79,21 @@ namespace ps2x
+             return parseWindowSize(value, width, height);
+         }
+ 
+-        // Controles personalizados T1: the buttons a driving action can have (controles.ini's names).
++        // Controles personalizados T1: the buttons a driving action can have (controles.ini's names). Triangle (F1 06's
++        // patch 0226; F1 05 controles-pc T2: the game's camera button) is the last one, so rows 0-6 keep their numbers.
+         std::vector<OptionChoice> drivingButtonChoices()
+         {
+             return {{"cruz", "cruz"}, {"cuadrado", "cuadrado"}, {"circulo", "circulo"}, {"l1", "l1"},
+-                    {"r1", "r1"},     {"l2", "l2"},             {"r2", "r2"}};
++                    {"r1", "r1"},     {"l2", "l2"},             {"r2", "r2"},           {"triangulo", "triangulo"}};
++        }
++
++        // F1 05 controles-pc T2: the driving actions with a button (the first keys of CONTROLES PC, page 6, which also
++        // has zona_muerta).
++        const std::vector<std::string> &drivingButtonKeys()
++        {
++            static const std::vector<std::string> keys = {"boton_acelerar",     "boton_frenar",      "boton_subir_marcha",
++                                                          "boton_bajar_marcha", "boton_mirar_atras", "boton_camara"};
++            return keys;
+         }
+ 
+         const char *const kUnknownKeysHeader =
+@@ -116,14 +126,14 @@ namespace ps2x
+         // Controles personalizados T1: the driving actions' buttons (CONTROLES PC, page 6).
+         bool drivingButtonKey(std::string_view key)
+         {
+-            const std::vector<std::string> &keys = gameOptionsPageKeys(6);
++            const std::vector<std::string> &keys = drivingButtonKeys();
+             return std::find(keys.begin(), keys.end(), key) != keys.end();
+         }
+ 
+         bool drivingButtonsDistinct(const std::map<std::string, std::string> &values)
+         {
+             std::set<std::string> buttons;
+-            for (const std::string &key : gameOptionsPageKeys(6))
++            for (const std::string &key : drivingButtonKeys())
+                 if (const auto found = values.find(key); found != values.end() && !buttons.insert(found->second).second)
+                     return false;
+             return true;
+@@ -137,7 +147,7 @@ namespace ps2x
+         {
+             if (drivingButtonsDistinct(values))
+                 return false;
+-            const std::vector<std::string> &keys = gameOptionsPageKeys(6);
++            const std::vector<std::string> &keys = drivingButtonKeys();
+             for (const std::string &key : keys)
+                 if (forced.count(key) == 0u)
+                     values[key] = optionDefault(*findSpec(key), development);
+@@ -238,6 +248,15 @@ namespace ps2x
+             {"vibracion", "PS2X_VIBRACION", "100", {}, 0, 100,
+              "Fuerza de la vibracion del mando y del volante, de 0 (sin vibracion) a 100. La de cada mando se puede\n"
+              "quitar tambien en controls.ini."},
++            // F1 05 controles-pc T2 (S3): also a row of the game's OPTIONS > PC CONTROLS; applied live to the sticks of
++            // every local pad (ps2_options_menu.cpp applyLive, ps2x::setStickDeadzoneOption in ps2_pad.cpp).
++            {"zona_muerta", "PS2X_ZONA_MUERTA", "automatica",
++             {{"automatica", "automatica"}, {"0", "0"}, {"5", "5"}, {"10", "10"}, {"15", "15"}, {"20", "20"},
++              {"25", "25"}, {"30", "30"}},
++             0, 0,
++             "Zona muerta de los sticks del mando: automatica (la zona_muerta de cada jugador en controls.ini) o 0,\n"
++             "5, 10, 15, 20, 25 o 30 (ese tanto por ciento del recorrido del stick no cuenta). La de los pedales y\n"
++             "el volante (zona_muerta_volante de controls.ini) no cambia."},
+             {"daltonismo", "PS2X_DALTONISMO", "no",
+              {{"no", "no"}, {"protanopia", "protanopia"}, {"deuteranopia", "deuteranopia"}, {"tritanopia", "tritanopia"}},
+              0, 0,
+@@ -308,20 +327,25 @@ namespace ps2x
+              "25.x, Radmin VPN 26.x)."},
+             // Controles personalizados T1: the button of each driving action, also the rows of the game's OPTIONS > PC
+             // CONTROLS (src/f1_overrides.cpp). Choosing a button another action holds swaps them (setMenuOption); a
+-            // file with two actions on one button takes the original game's five (parseOptions). The choices keep
+-            // controles.ini's names; their order is the number of the game's row.
++            // file with two actions on one button takes the original game's (parseOptions). The choices keep
++            // controles.ini's names; their order is the number of the game's row. F1 05 controles-pc T2: not PC extras
++            // any more; F1 05's own defaults (its CONTROLLER SETTINGS, DualShock 2 layout A, ControllerDualShock2.lua)
++            // and the camera (triangle) as a sixth action, as F1 06's patch 0229.
+             {"boton_acelerar", "PS2X_BOTON_ACELERAR", "cruz", drivingButtonChoices(), 0, 0,
+-             "Boton de acelerar al conducir: cruz, cuadrado, circulo, l1, r1, l2 o r2 (cruz en el juego original).\n"
+-             "Cada boton es de una sola accion: si dos acciones de conduccion tienen el mismo, todas vuelven a las\n"
+-             "del juego original. En repeticiones, modo foto, pausa y menus los botones hacen lo de siempre."},
++             "Boton de acelerar al conducir: cruz, cuadrado, circulo, l1, r1, l2, r2 o triangulo (cruz en el juego\n"
++             "original). Cada boton es de una sola accion: si dos acciones de conduccion tienen el mismo, todas\n"
++             "vuelven a las del juego original. En los menus, la pausa y las repeticiones los botones hacen lo de\n"
++             "siempre. Los del juego son los de la configuracion A del mando en sus opciones de controles."},
+             {"boton_frenar", "PS2X_BOTON_FRENAR", "cuadrado", drivingButtonChoices(), 0, 0,
+-             "Boton de frenar (y de marcha atras con el coche parado): los mismos valores (cuadrado en el juego)."},
+-            {"boton_subir_marcha", "PS2X_BOTON_SUBIR_MARCHA", "r2", drivingButtonChoices(), 0, 0,
+-             "Boton de subir de marcha: los mismos valores (r2 en el juego)."},
+-            {"boton_bajar_marcha", "PS2X_BOTON_BAJAR_MARCHA", "l2", drivingButtonChoices(), 0, 0,
+-             "Boton de bajar de marcha: los mismos valores (l2 en el juego)."},
+-            {"boton_mirar_atras", "PS2X_BOTON_MIRAR_ATRAS", "r1", drivingButtonChoices(), 0, 0,
+-             "Boton de mirar atras: los mismos valores (r1 en el juego)."},
++             "Boton de frenar: los mismos valores (cuadrado en el juego)."},
++            {"boton_subir_marcha", "PS2X_BOTON_SUBIR_MARCHA", "r1", drivingButtonChoices(), 0, 0,
++             "Boton de subir de marcha: los mismos valores (r1 en el juego)."},
++            {"boton_bajar_marcha", "PS2X_BOTON_BAJAR_MARCHA", "l1", drivingButtonChoices(), 0, 0,
++             "Boton de bajar de marcha: los mismos valores (l1 en el juego)."},
++            {"boton_mirar_atras", "PS2X_BOTON_MIRAR_ATRAS", "r2", drivingButtonChoices(), 0, 0,
++             "Boton de mirar atras: los mismos valores (r2 en el juego)."},
++            {"boton_camara", "PS2X_BOTON_CAMARA", "triangulo", drivingButtonChoices(), 0, 0,
++             "Boton de cambiar la camara: los mismos valores (triangulo en el juego)."},
+             };
+             if (!identity::kPcExtras)
+                 std::erase_if(all, [](const OptionSpec &spec) { return pcExtraOption(spec.key); });
+@@ -333,13 +357,13 @@ namespace ps2x
+     bool pcExtraOption(std::string_view key)
+     {
+         // F1 05 (odd/tasks/opciones-pc.md T10): fov is not an extra any more; F1 05's own hook widens its race
+-        // cameras with it (src/f1_overrides.cpp, src/f1_campo_vision.h) and AJUSTES PC has its row.
++        // cameras with it (src/f1_overrides.cpp, src/f1_campo_vision.h) and AJUSTES PC has its row. F1 05
++        // controles-pc T2: nor are the driving buttons (boton_*, PC CONTROLS).
+         static constexpr std::string_view kExtras[] = {
+             "saltar_intro",   "daltonismo",     "tecla_foto",         "hud",
+             "tecla_hud",      "cargas_rapidas", "tecla_modo_foto",
+             "detalle_coches", "distancia_circuito", "dificultad_ia",  "red_puerto",
+-            "red_calidad",    "red_publicas",   "boton_acelerar",     "boton_frenar",
+-            "boton_subir_marcha", "boton_bajar_marcha", "boton_mirar_atras"};
++            "red_calidad",    "red_publicas"};
+         return std::find(std::begin(kExtras), std::end(kExtras), key) != std::end(kExtras);
+     }
+ 
+@@ -672,7 +696,7 @@ namespace ps2x
+             return false;
+         // Controles personalizados T1 (S3): the action that holds the button takes this one's (not a forced one).
+         if (drivingButtonKey(key))
+-            for (const std::string &other : gameOptionsPageKeys(6))
++            for (const std::string &other : drivingButtonKeys())
+                 if (other != key && model.current[other] == text)
+                 {
+                     if (model.forced.count(other) != 0u)
+@@ -711,7 +735,8 @@ namespace ps2x
+ 
+     const std::vector<std::string> &gameOptionsPageKeys(int page)
+     {
+-        // Fase 4: without the PC extras each page keeps only its platform options (PC NETPLAY and PC CONTROLS: none).
++        // Fase 4: without the PC extras each page keeps only its platform options (PC NETPLAY: none). F1 05
++        // controles-pc T2: PC CONTROLS keeps the driving buttons and zona_muerta.
+         static const std::vector<std::vector<std::string>> pages = []
+         {
+             std::vector<std::vector<std::string>> all = {
+@@ -723,7 +748,8 @@ namespace ps2x
+             {"aspecto", "tamano_ventana", "gs"},
+             {"red_puerto", "red_calidad", "red_publicas"},
+             {}, // 5: the PC OPTIONS list
+-            {"boton_acelerar", "boton_frenar", "boton_subir_marcha", "boton_bajar_marcha", "boton_mirar_atras"},
++            {"boton_acelerar", "boton_frenar", "boton_subir_marcha", "boton_bajar_marcha", "boton_mirar_atras",
++             "boton_camara", "zona_muerta"},
+             };
+             if (!identity::kPcExtras)
+                 for (std::vector<std::string> &keys : all)
+diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+index 5826f23..de90d1b 100644
+--- a/ps2xRuntime/src/lib/ps2_options_menu.cpp
++++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+@@ -59,7 +59,7 @@ namespace
+     std::vector<Choice> drivingButtons()
+     {
+         return {{"cruz", "Cruz"}, {"cuadrado", "Cuadrado"}, {"circulo", "Círculo"}, {"l1", "L1"},
+-                {"r1", "R1"},     {"l2", "L2"},             {"r2", "R2"}};
++                {"r1", "R1"},     {"l2", "L2"},             {"r2", "R2"},           {"triangulo", "Triángulo"}};
+     }
+ 
+     constexpr const char *kDrivingButtonHint =
+@@ -193,7 +193,14 @@ namespace
+               {"boton_frenar", "Frenar", drivingButtons(), kDrivingButtonHint},
+               {"boton_subir_marcha", "Subir marcha", drivingButtons(), kDrivingButtonHint},
+               {"boton_bajar_marcha", "Bajar marcha", drivingButtons(), kDrivingButtonHint},
+-              {"boton_mirar_atras", "Mirar atrás", drivingButtons(), kDrivingButtonHint}}},
++              {"boton_mirar_atras", "Mirar atrás", drivingButtons(), kDrivingButtonHint},
++              // F1 05 controles-pc T2: the camera (triangle in the game) and the sticks' dead zone.
++              {"boton_camara", "Cámara", drivingButtons(), kDrivingButtonHint},
++              {"zona_muerta", "Zona muerta del stick",
++               {{"automatica", "Automática (controls.ini)"}, {"0", "0 %"}, {"5", "5 %"}, {"10", "10 %"},
++                {"15", "15 %"}, {"20", "20 %"}, {"25", "25 %"}, {"30", "30 %"}},
++               "La parte del recorrido de los sticks que no cuenta. Automática: la zona_muerta de controls.ini. La del "
++               "volante no cambia."}}},
+             };
+             if (!ps2x::identity::kPcExtras)
+             {
+@@ -480,6 +487,9 @@ namespace
+             ps2x::iop::setSpu2OutputMono(valueOf(model.current, "audio_mono") == "1");
+         if (changed("vibracion"))
+             ps2x::setRumbleIntensity(std::atoi(valueOf(model.current, "vibracion").c_str()));
++        // F1 05 controles-pc T2 (S3): the sticks' dead zone, from the next pad read.
++        if (changed("zona_muerta"))
++            ps2x::setStickDeadzoneOption(ps2x::stickDeadzoneFromText(valueOf(model.current, "zona_muerta").c_str()));
+         if (changed("daltonismo"))
+         {
+             ps2x::ColorVision vision = ps2x::ColorVision::Normal;
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index feb738c..dc479bc 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -111,6 +111,8 @@ namespace
+         "volante = auto\n"
+         "# Mando de raylib que se lee (0 = el primero; -1 = ninguno).\n"
+         "mando = 0\n"
++        "# Zona muerta de los sticks (0.15 = 15 % del recorrido). Solo cuenta con zona_muerta = automatica en\n"
++        "# settings.ini (CONTROLES PC del juego); si no, manda la de settings.ini.\n"
+         "zona_muerta = 0.15\n"
+         "# Zona muerta de los pedales del volante (y del volante como stick).\n"
+         "zona_muerta_volante = 0.02\n"
+@@ -763,6 +765,30 @@ namespace
+         }
+     }
+ 
++    // F1 05 controles-pc T2: settings.ini zona_muerta (-1 automatica, 0-30 %); -2 until the first read takes
++    // PS2X_ZONA_MUERTA (opciones.ini sets the variables after the static objects are built). An atomic, so the pad's
++    // reads take no lock; the options menu sets it when the option changes (setStickDeadzoneOption).
++    std::atomic<int> g_stickDeadzonePercent{-2};
++
++    int stickDeadzonePercent()
++    {
++        int percent = g_stickDeadzonePercent.load(std::memory_order_relaxed);
++        if (percent == -2)
++        {
++            const int fromEnvironment = ps2x::stickDeadzoneFromText(std::getenv("PS2X_ZONA_MUERTA"));
++            g_stickDeadzonePercent.compare_exchange_strong(percent, fromEnvironment, std::memory_order_relaxed);
++            percent = g_stickDeadzonePercent.load(std::memory_order_relaxed);
++        }
++        return percent;
++    }
++
++    // The dead zone of a stick of this player now: the option's, or controls.ini's with automatica.
++    float stickDeadzone(const Config &cfg)
++    {
++        const int percent = stickDeadzonePercent();
++        return percent < 0 ? cfg.deadzone : static_cast<float>(percent) / 100.0f;
++    }
++
+     float sourceValue(const Source &s, const Config &cfg, const Frame &f)
+     {
+         switch (s.kind)
+@@ -779,7 +805,7 @@ namespace
+             if (!f.gamepad)
+                 return 0.0f;
+             const float v = padAxis(f, s.code) * (s.mode == '-' ? -1.0f : 1.0f);
+-            return v > 0.0f ? deadzoned(v, cfg.deadzone) : 0.0f;
++            return v > 0.0f ? deadzoned(v, stickDeadzone(cfg)) : 0.0f;
+         }
+         case SourceKind::WheelAxis:
+         {
+@@ -982,6 +1008,49 @@ namespace ps2x
+         return data;
+     }
+ 
++    int stickDeadzoneFromText(const char *text)
++    {
++        if (text == nullptr || *text == '\0')
++            return -1;
++        char *end = nullptr;
++        const long value = std::strtol(text, &end, 10);
++        if (end == text || *end != '\0' || value < 0 || value > 30 || value % 5 != 0)
++            return -1; // automatica, or not one of the option's values
++        return static_cast<int>(value);
++    }
++
++    void setStickDeadzoneOption(int percent)
++    {
++        g_stickDeadzonePercent.store(percent >= 0 && percent <= 30 ? percent : -1, std::memory_order_relaxed);
++    }
++
++    int stickDeadzoneOption()
++    {
++        return stickDeadzonePercent();
++    }
++
++    std::array<uint8_t, 21> padReportFromSticks(const std::string &iniText, float leftX, float leftY, float rightX,
++                                                float rightY)
++    {
++        Players p = defaultPlayers();
++        std::vector<std::string> messages;
++        parseConfig(iniText, p, messages);
++        finishPlayers(p, false, messages);
++        const Config &cfg = p.player[0];
++        Frame f;
++        f.gamepad = true;
++        f.dualSense = true; // its axes come from f.ds instead of raylib
++        f.ds.lx = leftX;
++        f.ds.ly = leftY;
++        f.ds.rx = rightX;
++        f.ds.ry = rightY;
++        float value[kTargetCount] = {};
++        readValues(cfg, f, value);
++        std::array<uint8_t, 21> data{};
++        writeReport(data.data(), pressedButtons(value, cfg), value, cfg);
++        return data;
++    }
++
+     bool readNativeWheel(lgdev::WheelInput &out)
+     {
+         ps2_pad_win::JoystickState wheel;
+diff --git a/ps2xRuntime/src/lib/ps2_pad_players.h b/ps2xRuntime/src/lib/ps2_pad_players.h
+index 717e85e..35fb84a 100644
+--- a/ps2xRuntime/src/lib/ps2_pad_players.h
++++ b/ps2xRuntime/src/lib/ps2_pad_players.h
+@@ -52,6 +52,20 @@ namespace ps2x
+     // Patch 0175: that percentage now (the native wheel's force follows it too).
+     int rumbleIntensity();
+ 
++    // F1 05 controles-pc T2: settings.ini zona_muerta, the dead zone of the sticks of every local pad (players 1 and
++    // 2): -1 = automatica (each player's zona_muerta of controls.ini) or 0, 5, ... 30 %. The wheel's
++    // (zona_muerta_volante) does not change. stickDeadzoneFromText: PS2X_ZONA_MUERTA or the option's value; -1 when
++    // unset or not one of those. setStickDeadzoneOption: any thread (an atomic, no lock on the pad's reads), from the
++    // next pad read; anything else than -1 or 0-30 is automatica. stickDeadzoneOption: the one in use (PS2X_ZONA_MUERTA
++    // until something sets it).
++    int stickDeadzoneFromText(const char *text);
++    void setStickDeadzoneOption(int percent);
++    int stickDeadzoneOption();
++    // Tests: bytes 0-20 of player 1's DualShock 2 report with the sticks of a pad at these positions (-1..1, as
++    // raylib's axes) and nothing else pressed, with controles.ini = iniText and the dead zone in use now.
++    std::array<uint8_t, 21> padReportFromSticks(const std::string &iniText, float leftX, float leftY, float rightX,
++                                                float rightY);
++
+     // Patch 0174 (T2 of odd/tasks/volante-nativo.md): bytes 0-20 of player 1's DualShock 2 report from a wheel state
+     // alone (no keys, no gamepad), as the game's pad gets it with controles.ini = iniText. wheelFeedsPad: the wheel as
+     // stick (F1_VOLANTE_STICK=1, or no native wheel); false: the game reads the wheel itself and the pad ignores it.

@@ -4,6 +4,35 @@ All notable changes for players are listed here, newest first. Each GitHub relea
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [1.2.0] - 2026-12-06
+
+### Added
+
+- **PC CONTROLS**, a fourth page in PC OPTIONS (profile options and pause menu), to change the button of the six
+  driving actions: accelerate, brake, gear up, gear down, look back and change view. Press X on an action and then
+  the new button (START cancels), or go through the buttons with left and right; if another action had that button,
+  it moves to its own or to a free one. The triggers keep their pressure, so accelerating on R2 (RT on an Xbox
+  controller) is progressive. The new buttons only count while you drive: the menus, the pause and the replays work
+  as always. They apply with the game's own controller configuration A or B (its controller options); with the
+  others the game's buttons stay. The defaults are F1 05's: Cross accelerates, Square brakes, R1 and L1 shift up and
+  down, R2 looks back and Triangle changes the view ([#6](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/6)).
+- **Dead zone** of the sticks on the same page: AUTOMATIC (the `zona_muerta` of `config\controls.ini`, as before) or
+  0 to 30 % in steps of 5 %. It changes as soon as you pick it, also from the pause menu; the wheel and pedals keep
+  theirs ([#4](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/4)).
+- ACCEPT saves the page to `config\settings.ini` (`boton_acelerar`, `boton_frenar`, `boton_subir_marcha`,
+  `boton_bajar_marcha`, `boton_mirar_atras`, `boton_camara` and `zona_muerta`; also the environment variables
+  `PS2X_BOTON_...` and `PS2X_ZONA_MUERTA`) and Triangle leaves it without saving. DEFAULT VALUES is only on the main
+  menu's page, not in the pause.
+
+### Fixed
+
+- Black screen when loading a race after changing some profile options: the game called a small function the
+  recompilation had no entry for (0x206AE0, an input response curve) and stopped drawing. That one and ten
+  more of the same kind (leaf functions whose address the game builds in code) now have their entry; the analysis
+  script `analisis/entradas_datos.py --comprobar` finds them. Reported on Discord.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

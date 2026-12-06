@@ -33,7 +33,8 @@ the game's page in RecompLauncher). There is no photo mode and no online play.
   for your card are kept in `cache\`, so there is less stutter the next time.
 - **Display**: window, borderless or full screen, window size, aspect ratio (4:3, 16:9, console pixels), scaling
   filter (nearest, bilinear, sharp pixels, AMD FSR 1, CRT), V-Sync and an FPS counter.
-- **Controls**: controller, keyboard and steering wheel, with vibration.
+- **Controls**: controller, keyboard and steering wheel, with vibration; the driving buttons and the stick dead zone
+  can be changed in the game's menu.
 - **Memory cards** in `saves\mc0` and `saves\mc1`.
 - **Easy setup**: the installer, the game or RecompLauncher checks your own ISO and copies the game data once.
 - **Crash reports** with the log attached (see [Reporting a problem](#reporting-a-problem)).
@@ -100,18 +101,28 @@ Dump your own disc: the project will never tell you where to download a game ima
 
 ## Controls and settings
 
-- Controller, keyboard or wheel. Buttons and keys are set in `config\controls.ini`, which is explained inside.
+- Controller, keyboard or wheel. Buttons and keys are set in `config\controls.ini`, which is explained inside; the
+  button of each driving action can also be changed in the game (PC CONTROLS, below).
 - **F11** switches between window and full screen, **F10** changes the aspect ratio (4:3, 16:9, console pixels).
 - Close the window (X or Alt+F4) to quit.
 - **PC OPTIONS** sits right below DISPLAY SETTINGS in the game's options menu (edit profile options) and in the pause
-  menu's options. It has three pages, built with the game's own menus: PC GRAPHICS (scaling filter, supersampling,
-  double resolution, V-Sync, FPS counter, screen mode), PC DISPLAY (picture shape, window size, graphics renderer)
-  and PC SETTINGS (volume, audio latency, mono, vibration strength, field of view). Each page has a DEFAULT VALUES
-  row; X confirms and saves to `config\settings.ini`, Triangle undoes the changes. These settings never touch your
-  memory card profile.
+  menu's options. It has four pages, built with the game's own menus: PC GRAPHICS (scaling filter, supersampling,
+  double resolution, V-Sync, FPS counter, screen mode), PC DISPLAY (picture shape, window size, graphics renderer),
+  PC SETTINGS (volume, audio latency, mono, vibration strength, field of view) and PC CONTROLS. Each page has a
+  DEFAULT VALUES row (on PC CONTROLS only from the main menu, not in the pause); X confirms and saves to
+  `config\settings.ini`, Triangle undoes the changes. These settings never touch your memory card profile.
+- **PC CONTROLS** changes the button of the six driving actions (accelerate, brake, gear up, gear down, look back,
+  change view): press X on an action and then the new button (START cancels), or go through the buttons with left
+  and right; if another action had it, that one moves to its own button or to a free one. The triggers keep their
+  pressure, so accelerating on R2 (RT on an Xbox controller) is progressive. The new buttons only count while you
+  drive (menus, pause and replays are unchanged) and only with the game's own controller configuration A or B. The
+  defaults are F1 05's: Cross accelerates, Square brakes, R1/L1 shift up/down, R2 looks back, Triangle changes the
+  view. The same page has the sticks' DEAD ZONE: AUTOMATIC (the `zona_muerta` of `config\controls.ini`) or 0 to 30 %
+  in steps of 5 %, applied at once. ACCEPT saves the page (`boton_acelerar`, `boton_frenar`, `boton_subir_marcha`,
+  `boton_bajar_marcha`, `boton_mirar_atras`, `boton_camara`, `zona_muerta` in `config\settings.ini`).
 - The PC settings (window mode and size, aspect ratio, scaling filter, supersampling, double resolution, V-Sync, FPS
   counter in the game's own font, volume, audio latency and mono, vibration strength, field of view of the race
-  cameras, graphics renderer) are in
+  cameras, graphics renderer, driving buttons, stick dead zone) are in
   `config\settings.ini`, each one explained inside (in Spanish). Delete the file to go back to the defaults. With
   RecompLauncher you can change them on the game's page.
 
@@ -153,7 +164,8 @@ game you own is treated differently from country to country, so check your local
 have a concern, please open an issue at https://github.com/KevinL50-sysadmin/F1-05-PC/issues.
 
 **Will it get more PC options, a photo mode or online play?**
-The PC OPTIONS in the game's menus will grow over time (field of view, button mapping and more are planned). A photo
+The PC OPTIONS in the game's menus will grow over time: the field of view and the driving buttons are there, and
+more options that change the game (HUD, car detail, draw distance) are planned. A photo
 mode and online play are not planned for now.
 
 **Is this an emulator?**
@@ -259,7 +271,8 @@ juego en red.
 **Funciones:** 50 fps como el original PAL; dibujo por GPU (paraLLEl-GS, Vulkan) con supersampling y doble
 resolución, o por CPU de respaldo; ventana, sin bordes o pantalla completa; aspecto 4:3, 16:9 o píxeles de la consola;
 filtros de escalado (más cercano, bilineal, píxeles nítidos, AMD FSR 1, CRT); sincronización vertical y contador de
-FPS; mando, teclado y volante, con vibración; memory cards en `saves\`; informes de fallo con el log adjunto.
+FPS; mando, teclado y volante, con vibración, y botones de conducción y zona muerta del stick elegibles en el menú;
+memory cards en `saves\`; informes de fallo con el log adjunto.
 
 **Requisitos:** Windows 10/11 de 64 bits, tarjeta gráfica con Vulkan (sin ella, modo Software, mucho más lento), unos
 3,6 GB libres y **tu propia copia de Formula One 05 PAL (SCES-53033)**, el volcado Redump "Europe, Australia (v1.02)",
@@ -284,11 +297,20 @@ distribuye.
 pantalla completa o ventana, F10 aspecto (4:3, 16:9, píxeles de la consola). Para salir, cierra la ventana. Las
 opciones de PC (ventana, tamaño, aspecto, filtro de escalado, supersampling, doble resolución, sincronización
 vertical, contador de FPS con la letra del juego, volumen, latencia y mono del sonido, vibración, campo de visión de
-las cámaras de la carrera y dibujo por GPU o CPU) están en `config\settings.ini`, explicadas dentro; bórralo para
-volver a las de serie. Con RecompLauncher se cambian en la ficha del juego. Dentro del juego, **OPCIONES PC** está
-justo debajo de OPCIONES DE PANTALLA, en el menú de opciones del perfil y en el de la pausa, con tres páginas
-(GRÁFICOS PC, con el contador de FPS; PANTALLA PC y AJUSTES PC, con el campo de visión); ✕ confirma y guarda, △
-deshace.
+las cámaras de la carrera, dibujo por GPU o CPU, botones de conducción y zona muerta) están en
+`config\settings.ini`, explicadas dentro; bórralo para volver a las de serie. Con RecompLauncher se cambian en la
+ficha del juego. Dentro del juego, **OPCIONES PC** está justo debajo de OPCIONES DE PANTALLA, en el menú de
+opciones del perfil y en el de la pausa, con cuatro páginas (GRÁFICOS PC, con el contador de FPS; PANTALLA PC;
+AJUSTES PC, con el campo de visión, y CONTROLES PC); ✕ confirma y guarda, △ deshace. En **CONTROLES PC** se
+cambia el botón de las seis acciones de conducción (acelerar, frenar, subir marcha, bajar marcha, mirar atrás y
+cambiar vista): ✕ en una acción y luego el botón nuevo (START cancela), o con izquierda y derecha; si otra acción
+lo tenía, pasa al suyo o a uno libre. Los gatillos conservan la presión (acelerar con R2, o RT en un mando de Xbox,
+es progresivo). Solo cuentan al conducir (los menús, la pausa y las repeticiones no
+cambian) y con la configuración A o B del mando del juego. Los de serie son los de F1 05: ✕ acelera, □ frena, R1/L1
+suben y bajan marcha, R2 mira atrás y △ cambia la vista. La misma página tiene la ZONA MUERTA de los sticks:
+AUTOMÁTICA (la `zona_muerta` de `config\controls.ini`) o de 0 a 30 % de 5 en 5, al momento. ACEPTAR la guarda en
+`config\settings.ini` (`boton_acelerar`, `boton_frenar`, `boton_subir_marcha`, `boton_bajar_marcha`,
+`boton_mirar_atras`, `boton_camara`, `zona_muerta`); VALORES POR DEFECTO solo está en la del menú principal.
 
 **Dónde está todo:** en la portable, todo dentro de la carpeta del juego (`data\`, `config\`, `saves\mc0` y
 `saves\mc1`, `logs\`, `cache\`). Instalado: opciones y partidas en `Documentos\Mis juegos\F1-05`, y el log y la caché en

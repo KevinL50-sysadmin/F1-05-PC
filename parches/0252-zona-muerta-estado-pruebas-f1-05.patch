@@ -1,0 +1,30 @@
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 2e589cc..6c76ecb 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1029,6 +1029,11 @@ namespace ps2x
+         return stickDeadzonePercent();
+     }
+ 
++    int exchangeStickDeadzoneStateForTests(int state)
++    {
++        return g_stickDeadzonePercent.exchange(state, std::memory_order_relaxed);
++    }
++
+     std::array<uint8_t, 21> padReportFromSticks(const std::string &iniText, float leftX, float leftY, float rightX,
+                                                 float rightY)
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_pad_players.h b/ps2xRuntime/src/lib/ps2_pad_players.h
+index 35fb84a..7193776 100644
+--- a/ps2xRuntime/src/lib/ps2_pad_players.h
++++ b/ps2xRuntime/src/lib/ps2_pad_players.h
+@@ -61,6 +61,9 @@ namespace ps2x
+     int stickDeadzoneFromText(const char *text);
+     void setStickDeadzoneOption(int percent);
+     int stickDeadzoneOption();
++    // Tests (controles-pc T8): puts the option's raw state (-2 = PS2X_ZONA_MUERTA not read yet, as at startup; -1
++    // automatica; 0-30 %) and returns the one before, to restore it.
++    int exchangeStickDeadzoneStateForTests(int state);
+     // Tests: bytes 0-20 of player 1's DualShock 2 report with the sticks of a pad at these positions (-1..1, as
+     // raylib's axes) and nothing else pressed, with controles.ini = iniText and the dead zone in use now.
+     std::array<uint8_t, 21> padReportFromSticks(const std::string &iniText, float leftX, float leftY, float rightX,

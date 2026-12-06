@@ -504,6 +504,21 @@ entry_points = [
   "datos_19C8A8@0x0019C8A8",
   "datos_1AAB28@0x001AAB28",
   "datos_3F5EF8@0x003F5EF8",
+  # Hidden entries found from code (fallo-206ae0): leaf functions right after a jr $ra whose address the game builds
+  # with lui + addiu and stores as a callback. 0x206AE0 failed from jalr 0x207D00 (response curve chosen by the mode in
+  # obj+0x3C, likely set from the player profile) when loading the second race. Found with
+  # analisis/entradas_datos.py --comprobar.
+  "codigo_206AD8@0x00206AD8",
+  "codigo_206AE0@0x00206AE0",
+  "codigo_206B58@0x00206B58",
+  "codigo_206B70@0x00206B70",
+  "codigo_382538@0x00382538",
+  "codigo_382690@0x00382690",
+  "codigo_384E48@0x00384E48",
+  "codigo_384EE8@0x00384EE8",
+  "codigo_38A698@0x0038A698",
+  "codigo_38A748@0x0038A748",
+  "codigo_38E348@0x0038E348",
 ]
 
 # Legacy compatibility field. The analyzer no longer auto-populates skip entries.

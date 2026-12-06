@@ -332,6 +332,9 @@ Controles y ventana
   OPCIONES PC (en las opciones del perfil y en las del menu de pausa), y se guardan en config\settings.ini, cada
   una explicada dentro; borralo para volver a los valores por defecto. Si usas RecompLauncher, tambien se cambian
   en la ficha del juego.
+- CONTROLES PC, la cuarta pagina de OPCIONES PC: cambia el boton de las seis acciones de conduccion (acelerar,
+  frenar, subir y bajar marcha, mirar atras y cambiar de vista) y la zona muerta de los sticks. Los botones nuevos
+  solo cuentan al conducir, con la configuracion A o B del mando del juego.
 
 Graficos
 --------
@@ -426,6 +429,9 @@ Controls and window
   options and in the pause menu's options), and are saved in config\settings.ini, each one explained inside (in
   Spanish); delete it to go back to the defaults. If you use RecompLauncher, they can also be changed on the
   game's page.
+- PC CONTROLS, the fourth page of PC OPTIONS: changes the button of the six driving actions (accelerate, brake,
+  gear up and down, look back and change view) and the dead zone of the sticks. The new buttons only count while
+  you drive, with the game's controller configuration A or B.
 
 Graphics
 --------

@@ -1,0 +1,133 @@
+diff --git a/ps2xTest/src/pad_input_tests.cpp b/ps2xTest/src/pad_input_tests.cpp
+index d50b77b..67ad2a0 100644
+--- a/ps2xTest/src/pad_input_tests.cpp
++++ b/ps2xTest/src/pad_input_tests.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <vector>
+ #include <cstdint>
++#include <cstdlib>
+ #include <string>
+ 
+ 
+@@ -50,6 +51,45 @@ namespace
+         ps2_stubs::scePadPortClose(rdram.data(), &ctx, nullptr);
+     }
+ 
++    // F1 05 controles-pc T8: PS2X_ZONA_MUERTA for the life of the object, restored (or unset) after.
++    struct ScopedDeadzoneVariable
++    {
++        std::string previous;
++        bool hadPrevious = false;
++
++        explicit ScopedDeadzoneVariable(const char *value)
++        {
++            if (const char *current = std::getenv("PS2X_ZONA_MUERTA"))
++            {
++                previous = current;
++                hadPrevious = true;
++            }
++            set(value);
++        }
++        ~ScopedDeadzoneVariable() { set(hadPrevious ? previous.c_str() : nullptr); }
++
++        static void set(const char *value)
++        {
++#if defined(_WIN32)
++            _putenv_s("PS2X_ZONA_MUERTA", value != nullptr ? value : "");
++#else
++            if (value != nullptr)
++                setenv("PS2X_ZONA_MUERTA", value, 1);
++            else
++                unsetenv("PS2X_ZONA_MUERTA");
++#endif
++        }
++    };
++
++    // The zona_muerta option's raw state (-2 = PS2X_ZONA_MUERTA not read yet) for the life of the object, restored
++    // after, so the later tests see what they saw before.
++    struct ScopedDeadzoneState
++    {
++        int previous;
++        explicit ScopedDeadzoneState(int state) : previous(ps2x::exchangeStickDeadzoneStateForTests(state)) {}
++        ~ScopedDeadzoneState() { ps2x::exchangeStickDeadzoneStateForTests(previous); }
++    };
++
+     void runPadRead(R5900Context &ctx, std::vector<uint8_t> &rdram)
+     {
+         setRegU32(ctx, 4, 0u);
+@@ -720,8 +760,10 @@ void register_pad_input_tests()
+             t.Equals(leftX("", 0.1f), uint8_t{140}, "0 %: a small push passes");
+             t.Equals(leftX("", -0.1f), uint8_t{115}, "0 %: to the left too");
+             t.IsTrue(ps2x::padReportFromSticks("", 0.0f, 0.0f, 0.1f, 0.0f)[4] == uint8_t{140}, "0 %: the right stick too");
+-            t.IsTrue(ps2x::padReportFromSticks("", 0.1f, 0.0f, 0.0f, 0.0f) ==
+-                         ps2x::padReportFromSticks("zona_muerta = 0\n", 0.1f, 0.0f, 0.0f, 0.0f),
++            // controles-pc T8: the controls.ini side with the option back to automatica, so it is controls.ini's 0.
++            const auto zeroOption = ps2x::padReportFromSticks("", 0.1f, 0.0f, 0.0f, 0.0f);
++            ps2x::setStickDeadzoneOption(-1);
++            t.IsTrue(zeroOption == ps2x::padReportFromSticks("zona_muerta = 0\n", 0.1f, 0.0f, 0.0f, 0.0f),
+                      "0 % is controls.ini's zona_muerta = 0");
+ 
+             ps2x::setStickDeadzoneOption(30);
+@@ -749,5 +791,44 @@ void register_pad_input_tests()
+             t.IsTrue(automatic == thirty, "and zona_muerta does not change it");
+             t.Equals(ps2x::stickDeadzoneOption(), -1, "back to automatica");
+         });
++
++        // controles-pc T8 (S3): at startup the option is not set yet (-2); the pad's first read takes settings.ini's
++        // zona_muerta from PS2X_ZONA_MUERTA (opciones.ini puts it before the game starts) and keeps it.
++        tc.Run("the saved zona_muerta reaches the pad through the first read of PS2X_ZONA_MUERTA", [](TestCase &t)
++               {
++            const auto leftX = [](const std::string &ini, float x) { return ps2x::padReportFromSticks(ini, x, 0.0f, 0.0f, 0.0f)[6]; };
++            {
++                const ScopedDeadzoneState startup(-2);
++                const ScopedDeadzoneVariable saved("20");
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{128},
++                         "the first pad read uses the saved 20 %, not controls.ini's 0.05");
++                t.Equals(ps2x::stickDeadzoneOption(), 20, "and the option in use is 20 %");
++                ScopedDeadzoneVariable::set("0");
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{128}, "read once: a later variable changes nothing");
++                ps2x::setStickDeadzoneOption(0);
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{140}, "the menu still sets it live");
++            }
++            {
++                const ScopedDeadzoneState startup(-2);
++                const ScopedDeadzoneVariable saved("automatica");
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{134}, "saved automatica: controls.ini's 0.05");
++                t.Equals(ps2x::stickDeadzoneOption(), -1, "automatica in use");
++            }
++            {
++                const ScopedDeadzoneState startup(-2);
++                const ScopedDeadzoneVariable saved("12");
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{134}, "not one of the values: automatica");
++            }
++            {
++                const ScopedDeadzoneState startup(-2);
++                const ScopedDeadzoneVariable saved(nullptr);
++                t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{134}, "unset: automatica");
++            }
++            {
++                const ScopedDeadzoneState probe(-2);
++                const int restored = ps2x::exchangeStickDeadzoneStateForTests(-2);
++                t.Equals(restored, -2, "the state is put as given");
++            }
++        });
+     });
+ }
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index ea85de5..7271e82 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -333,8 +333,10 @@ void register_ps2_f1_opciones_juego_tests()
+                               "if f and f[1].ps2xCapturar then return f[1].ps2xCapturar() end"),
+                      "the host's X on an action row starts the wait instead of saving");
+             const std::string e = f1::opciones_juego::kExtensionPantalla;
+-            t.IsTrue(e.find("f[1].ps2xCapturar()") < e.find("G(\"ps2x:guardar\")\n    sfx.play(sfx.accept)\n    abrir(5, S.fila)"),
+-                     "before the save of the other rows");
++            // controles-pc T8: the save must be there, or npos would make any position "before" it.
++            const size_t guardar = e.find("G(\"ps2x:guardar\")\n    sfx.play(sfx.accept)\n    abrir(5, S.fila)");
++            t.IsTrue(guardar != std::string::npos, "the save of the other rows is there");
++            t.IsTrue(e.find("f[1].ps2xCapturar()") < guardar, "before the save of the other rows");
+         });
+ 
+         tc.Run("PC CONTROLS: ACCEPT saves; DEFAULT VALUES only in the main menu (S4); 9 rows main, 8 in the pause",

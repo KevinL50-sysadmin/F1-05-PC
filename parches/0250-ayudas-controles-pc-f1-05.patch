@@ -1,0 +1,30 @@
+diff --git a/ps2xRuntime/src/lib/ps2_options.cpp b/ps2xRuntime/src/lib/ps2_options.cpp
+index 79c75f4..666f170 100644
+--- a/ps2xRuntime/src/lib/ps2_options.cpp
++++ b/ps2xRuntime/src/lib/ps2_options.cpp
+@@ -335,7 +335,9 @@ namespace ps2x
+              "Boton de acelerar al conducir: cruz, cuadrado, circulo, l1, r1, l2, r2 o triangulo (cruz en el juego\n"
+              "original). Cada boton es de una sola accion: si dos acciones de conduccion tienen el mismo, todas\n"
+              "vuelven a las del juego original. En los menus, la pausa y las repeticiones los botones hacen lo de\n"
+-             "siempre. Los del juego son los de la configuracion A del mando en sus opciones de controles."},
++             "siempre. Los del juego son los de la configuracion A del mando en sus opciones de controles; con las\n"
++             "configuraciones C o SPEEDSTER no se cambia nada. Los gatillos mantienen la presion (acelerar en r2 va\n"
++             "por grados). Se eligen tambien en OPCIONES PC > CONTROLES PC."},
+             {"boton_frenar", "PS2X_BOTON_FRENAR", "cuadrado", drivingButtonChoices(), 0, 0,
+              "Boton de frenar: los mismos valores (cuadrado en el juego)."},
+             {"boton_subir_marcha", "PS2X_BOTON_SUBIR_MARCHA", "r1", drivingButtonChoices(), 0, 0,
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index dc479bc..2e589cc 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -94,8 +94,8 @@ namespace
+         "# Controles del mando de PS2: cruz circulo cuadrado triangulo l1 l2 r1 r2 l3 r3 start select\n"
+         "#   arriba abajo izquierda derecha (la cruceta), y los sticks por mitades: stick_izq_izquierda\n"
+         "#   stick_izq_derecha stick_izq_arriba stick_izq_abajo (y lo mismo con stick_der_...).\n"
+-        "# Que hace cada boton al conducir se elige en las opciones de controles del propio juego. El mando va como\n"
+-        "#   el de la PS2: los gatillos son l2 y r2 (con presion).\n"
++        "# Que hace cada boton al conducir se elige en el juego: OPCIONES PC > CONTROLES PC (settings.ini, con la\n"
++        "#   configuracion A o B del mando). El mando va como el de la PS2: los gatillos son l2 y r2 (con presion).\n"
+         "#\n"
+         "# Entradas:\n"
+         "#   tecla:<tecla>   A..Z, 0..9, ARRIBA ABAJO IZQUIERDA DERECHA, ESPACIO INTRO TAB ESC RETROCESO\n"

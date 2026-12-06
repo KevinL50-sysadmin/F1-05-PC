@@ -15,6 +15,8 @@
 #include "../../../../../src/f1_letra.h" // the same, for the game's letters (the FPS counter)
 #include "../../../../../src/f1_volcado.h" // the same, for the file dump (F1_VOLCAR_ARCHIVOS)
 #include "../../../../../src/f1_campo_vision.h" // the same, for the race cameras' field of view (fov)
+#include "../../../../../src/f1_fisica_volcado.h" // the same, for the player car's physics capture
+#include "../../../../../src/f1_controles.h" // the same, for the PC controls (remap while driving, press to assign)
 #include "../lib/ps2_game_font.h" // from ps2xRuntime/src/runner, where this file is built
 #include "ps2_display.h"
 #include "ps2_options.h"
@@ -990,6 +992,7 @@ namespace
     // takes the values F10/F11 changed (syncGameOptions); "recordar", "descartar" and "por_defecto" keep, restore or
     // reset the page's options (f1_opciones_juego.h: clavesPagina); "guardar" writes settings.ini; "ventanas",
     // "ventana_ancho"/"ventana_alto" (of list entry v), "tamano_ventana"[, v] and "gs_en_uso" are PC DISPLAY's;
+    // "capturar", action / "captura" and a boton_* with a value are CONTROLES PC's (controlesPc::puente);
     // "prueba", v logs "[f1-05:opciones] puente ok vsync=<v>" (the bridge check of kExtensionOpciones); "entrada" /
     // "entrada_pausa", v log where the PC OPTIONS entry was put (T5); "error_letra", c and "error", page log a Lua error
     // of a PC page (T6).
@@ -1106,6 +1109,304 @@ namespace
         ctx->pc = GPR_U32(ctx, 31);
     }
 
+    // ---- PC controls (odd/tasks/controles-pc.md T4, S2; F1 06's controles::aplicar, asignarEnElMenu, capturaEnInforme
+    // and puente, logs/f106-ref/controles-cpp-3320-3900.cpp) ----
+    // In the scePadRead hook (scePadReadDelJuego), after the HLE read: while driving (f1::controles::conduciendo, F1 05's
+    // gate of odd/notas/conduccion-f105.md) and with the game's DualShock 2 configuration A or B (configuracionPermite:
+    // C and the SPEEDSTERs put the actions on other buttons), each action's game button gets the chosen physical button
+    // (bit and pressure, f1::controles::reasignar) on port 0, and on port 1 too with two human drivers. The choices are
+    // the runtime options boton_* (settings.ini, PC CONTROLS, F2; a PS2X_BOTON_* set before starting is forced), read
+    // again once a second. The F1_PULSAR presses come in through the runtime's pad before the HLE read returns, so they
+    // go through the remap like a real pad. PS2X_PAD_DEPURAR=1 logs every change of what decides it (with the reason
+    // values), each change of the choices and the first remapped reports ("[f1-05:controles] ...").
+    // The press-to-assign wait (CONTROLES PC, kPaginaControlesPc): the bridge's "capturar" starts it and "captura" says
+    // how it goes; the same hook feeds it the pad (f1::controles::pasoCaptura) and hides from the menu what it must not
+    // see (f1::controles::ocultar), and asignarEnElMenu applies F1 06's rule (asignarPulsando) to the runtime options.
+    // EE thread only (the scePadRead hook and the os.getenv bridge).
+    namespace controlesPc
+    {
+        using namespace f1::controles;
+        const char *const kClaves[kAcciones] = {"boton_acelerar",     "boton_frenar",      "boton_subir_marcha",
+                                                "boton_bajar_marcha", "boton_mirar_atras", "boton_camara"};
+        const char *const kVariables[kAcciones] = {"PS2X_BOTON_ACELERAR",     "PS2X_BOTON_FRENAR",
+                                                   "PS2X_BOTON_SUBIR_MARCHA", "PS2X_BOTON_BAJAR_MARCHA",
+                                                   "PS2X_BOTON_MIRAR_ATRAS",  "PS2X_BOTON_CAMARA"};
+
+        bool depurar()
+        {
+            static const bool s_depurar = []
+            {
+                const char *v = std::getenv("PS2X_PAD_DEPURAR");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return s_depurar;
+        }
+
+        // The option (settings.ini, or its variable if forced); without it, the variable; else the game's button.
+        int botonElegido(int accion)
+        {
+#if defined(PS2X_ENABLE_DEBUG_UI)
+            float valor = 0.0f;
+            if (PS2OptionsMenu::gameOptionNumber(kClaves[accion], valor))
+            {
+                const long n = std::lround(valor);
+                if (n >= 0 && n < kBotones)
+                    return static_cast<int>(n);
+            }
+#endif
+            if (const char *variable = std::getenv(kVariables[accion]))
+                for (int b = 0; b < kBotones; ++b)
+                    if (std::strcmp(variable, kNombreBoton[b]) == 0)
+                        return b;
+            return kAccion[accion].botonDelJuego;
+        }
+
+        // What decides the remap, read from guest memory with each pointer checked.
+        struct Lectura
+        {
+            bool servidor = false;    // *0x415964 (the pause server) valid
+            uint32_t estado = 0u;     // its +0x2C
+            uint32_t repeticion = 0u; // its +0x34
+            uint64_t mascara = 0u;    // *(u64*)(*0x498C0C + 0x27F8): bit i = driver i is the machine's
+            bool configuracionLeida = false;
+            uint32_t bloque = 0u, tipo = 0u, configuracion = 0u; // game.controllerconfig(game.dualshock)
+            bool operator==(const Lectura &o) const
+            {
+                return servidor == o.servidor && estado == o.estado && repeticion == o.repeticion &&
+                       mascara == o.mascara && configuracionLeida == o.configuracionLeida && bloque == o.bloque &&
+                       tipo == o.tipo && configuracion == o.configuracion;
+            }
+        };
+
+        bool punteroGuest(uint32_t p)
+        {
+            return p >= 0x00100000u && p < 0x02000000u && (p & 3u) == 0u;
+        }
+
+        Lectura leer(const uint8_t *rdram)
+        {
+            using f1::lua_volcado::leer32;
+            Lectura l;
+            const uint32_t servidor = leer32(rdram, 0x00415964u);
+            l.servidor = punteroGuest(servidor);
+            if (l.servidor)
+            {
+                l.estado = leer32(rdram, servidor + 0x2Cu);
+                l.repeticion = leer32(rdram, servidor + 0x34u);
+            }
+            const uint32_t partida = leer32(rdram, 0x00498C0Cu);
+            if (punteroGuest(partida)) // two masked words: the 8 bytes never pass the end of RAM (T8)
+                l.mascara = leer32(rdram, partida + 0x27F8u) |
+                            (static_cast<uint64_t>(leer32(rdram, partida + 0x27FCu)) << 32);
+            const uint32_t objeto = leer32(rdram, kObjetoJuego);
+            if (punteroGuest(objeto) && objeto + kTamanoObjetoJuego <= 0x02000000u)
+            {
+                l.bloque = leer32(rdram, objeto + kBloqueEnUso);
+                l.tipo = leer32(rdram, objeto + kTipoDualshock);
+                l.configuracionLeida = configuracionLegible(l.bloque, l.tipo);
+                if (l.configuracionLeida)
+                    l.configuracion = leer32(rdram, direccionConfiguracion(objeto, l.bloque, l.tipo));
+            }
+            return l;
+        }
+
+        struct Estado
+        {
+            int elegido[kAcciones] = {kAccion[0].botonDelJuego, kAccion[1].botonDelJuego, kAccion[2].botonDelJuego,
+                                      kAccion[3].botonDelJuego, kAccion[4].botonDelJuego, kAccion[5].botonDelJuego};
+            double leidoEn = -1.0e9;
+            bool mirado = false;
+            Lectura ultima;
+            unsigned cambios = 0u;
+            unsigned informes[2] = {0u, 0u};
+            uint8_t ultimo[2][14] = {};
+        };
+        Estado g_estado;
+
+        // After the HLE read of port `puerto` into `datos` (32 bytes).
+        void aplicar(uint8_t *rdram, uint32_t puerto, uint32_t datos, double ahora)
+        {
+            Estado &e = g_estado;
+            if (ahora - e.leidoEn >= 1.0) // PC CONTROLS and F2 change them while playing
+            {
+                e.leidoEn = ahora;
+                int nuevo[kAcciones];
+                for (int a = 0; a < kAcciones; ++a)
+                    nuevo[a] = botonElegido(a);
+                asentarCamara(nuevo);
+                if (std::memcmp(nuevo, e.elegido, sizeof(nuevo)) != 0)
+                {
+                    std::memcpy(e.elegido, nuevo, sizeof(nuevo));
+                    if (depurar())
+                        std::cout << "[f1-05:controles] t=" << ahora << " ajustes acelerar=" << kNombreBoton[nuevo[0]]
+                                  << " frenar=" << kNombreBoton[nuevo[1]] << " subir_marcha=" << kNombreBoton[nuevo[2]]
+                                  << " bajar_marcha=" << kNombreBoton[nuevo[3]]
+                                  << " mirar_atras=" << kNombreBoton[nuevo[4]] << " camara=" << kNombreBoton[nuevo[5]]
+                                  << (eleccionValida(nuevo) ? "" : " (invalidos: sin reasignar)") << std::endl;
+                }
+            }
+            if (puerto > 1u)
+                return;
+            const Lectura l = leer(rdram);
+            const bool conduce = conduciendo(l.estado, l.repeticion, l.mascara, l.servidor);
+            const bool permite = configuracionPermite(l.configuracionLeida, l.configuracion);
+            const bool activo = conduce && permite && puertoReasigna(static_cast<int>(puerto), l.mascara);
+            if (!e.mirado || !(l == e.ultima))
+            {
+                // Every change of what decides it (so the reason shows), not only active/inactive.
+                e.mirado = true;
+                e.ultima = l;
+                if (depurar() && e.cambios++ < 200u)
+                {
+                    char texto[256];
+                    std::snprintf(texto, sizeof(texto),
+                                  "conduciendo=%d configuracion_ok=%d jugadores=%d: servidor=%d estado=%d repeticion=%u "
+                                  "mascara=0x%llx configuracion=%d (bloque=%u tipo=%u leida=%d)",
+                                  int(conduce), int(permite), humanos(l.mascara), int(l.servidor),
+                                  static_cast<int32_t>(l.estado), l.repeticion,
+                                  static_cast<unsigned long long>(l.mascara), static_cast<int32_t>(l.configuracion),
+                                  l.bloque, l.tipo, int(l.configuracionLeida));
+                    std::cout << "[f1-05:controles] t=" << ahora
+                              << (conduce && permite ? " activa" : " inactiva") << " (" << texto
+                              << ", del juego=" << esDelJuego(e.elegido) << ")" << std::endl;
+                }
+            }
+            if (!activo || esDelJuego(e.elegido))
+                return;
+            uint8_t informe[20];
+            for (uint32_t i = 0; i < 20u; ++i)
+                informe[i] = rdram[(datos + i) & PS2_RAM_MASK];
+            reasignar(informe, e.elegido);
+            for (uint32_t i = 0; i < 20u; ++i)
+                rdram[(datos + i) & PS2_RAM_MASK] = informe[i];
+            if (depurar() && e.informes[puerto] < 500u)
+            {
+                uint8_t resumen[14];
+                resumen[0] = informe[2];
+                resumen[1] = informe[3];
+                std::memcpy(resumen + 2, informe + 8, 12);
+                if (std::memcmp(resumen, e.ultimo[puerto], sizeof(resumen)) != 0)
+                {
+                    std::memcpy(e.ultimo[puerto], resumen, sizeof(resumen));
+                    ++e.informes[puerto];
+                    char texto[96];
+                    std::snprintf(texto, sizeof(texto), "botones=%02x%02x presiones=", informe[3], informe[2]);
+                    std::cout << "[f1-05:controles] t=" << ahora << " puerto=" << puerto << " reasignado " << texto;
+                    for (int i = 8; i < 20; ++i)
+                        std::cout << (i == 8 ? "" : ",") << int(informe[i]);
+                    std::cout << std::endl;
+                }
+            }
+        }
+
+        Captura g_captura;
+
+        // An action fixed by its PS2X_BOTON_* set before starting (the runtime keeps it; settings.ini is not enough to
+        // tell, since the runtime also puts those variables): it neither waits nor moves.
+        bool fijada(int accion)
+        {
+#if defined(PS2X_ENABLE_DEBUG_UI)
+            return ps2x::startupOptions().forced.count(kClaves[accion]) != 0u;
+#else
+            (void)accion;
+            return true;
+#endif
+        }
+
+        // The button to the action with F1 06's rule in the runtime options (what the rows show and the game uses; the
+        // page saves it). escribirAsignacion: first the displaced one, then the action; if the action's write fails,
+        // the displaced one goes back, so nothing is left half done (controles-pc T8).
+        bool asignarEnElMenu(int accion, int boton, double ahora)
+        {
+#if defined(PS2X_ENABLE_DEBUG_UI)
+            int antes[kAcciones], elegido[kAcciones];
+            bool fija[kAcciones];
+            for (int a = 0; a < kAcciones; ++a)
+            {
+                antes[a] = elegido[a] = botonElegido(a);
+                fija[a] = fijada(a);
+            }
+            const int otra = asignarPulsando(elegido, accion, boton, fija);
+            const bool bien = escribirAsignacion(
+                antes, elegido, accion, otra,
+                [](int a, int b) { return PS2OptionsMenu::setGameOptionNumber(kClaves[a], static_cast<float>(b)); },
+                [](int a) { return botonElegido(a); });
+            g_estado.leidoEn = -1.0e9; // the next report reads the options again
+            std::cout << "[f1-05:controles] t=" << ahora << " asignar " << kClaves[accion] << "="
+                      << (boton >= 0 && boton < kBotones ? kNombreBoton[boton] : "?");
+            if (otra >= 0)
+                std::cout << ", " << kClaves[otra] << " " << kNombreBoton[antes[otra]] << " -> "
+                          << kNombreBoton[elegido[otra]];
+            std::cout << (bien ? "" : " (no se puede)") << std::endl;
+            return bien;
+#else
+            (void)accion;
+            (void)boton;
+            (void)ahora;
+            return false;
+#endif
+        }
+
+        // After the remap: the wait and what the menu must not see.
+        void capturaEnInforme(uint8_t *rdram, uint32_t puerto, uint32_t datos, double ahora)
+        {
+            Captura &c = g_captura;
+            if (puerto > 1u || (c.estado != 1 && c.retener[0] == 0u && c.retener[1] == 0u))
+                return;
+            uint8_t informe[20];
+            for (uint32_t i = 0; i < 20u; ++i)
+                informe[i] = rdram[(datos + i) & PS2_RAM_MASK];
+            const int antes = c.estado;
+            const uint16_t ocultos = pasoCaptura(c, static_cast<int>(puerto), pulsadosDe(informe), ahora);
+            if (antes == 1 && c.estado == 2)
+                asignarEnElMenu(c.accion, c.boton, ahora);
+            else if (antes == 1 && c.estado == 3)
+                std::cout << "[f1-05:controles] t=" << ahora << " espera de " << kClaves[c.accion] << " cancelada ("
+                          << (ahora - c.desde >= kSegundosCaptura ? "5 s" : "START") << ")" << std::endl;
+            if (ocultos == 0u)
+                return;
+            ocultar(informe, ocultos);
+            for (uint32_t i = 0; i < 20u; ++i)
+                rdram[(datos + i) & PS2_RAM_MASK] = informe[i];
+        }
+
+        // CONTROLES PC's bridge keys (without "ps2x:"): "capturar", action (0-5) starts the wait (1, or 0 if the action
+        // is fixed); "captura" says how it goes (Captura::estado); a boton_* with a value (the row's arrows) uses the same
+        // rule as the wait. False if it is none of them.
+        bool puente(const std::string &clave, bool conValor, float valor, bool &hay, float &resultado)
+        {
+            const double ahora = segundosDesdeArranque();
+            if (clave == "capturar")
+            {
+                const long accion = conValor ? std::lround(valor) : -1;
+                const bool puede = accion >= 0 && accion < kAcciones && !fijada(static_cast<int>(accion));
+                if (puede)
+                    empezarCaptura(g_captura, static_cast<int>(accion), ahora);
+                std::cout << "[f1-05:controles] t=" << ahora << " espera de "
+                          << (accion >= 0 && accion < kAcciones ? kClaves[accion] : "?")
+                          << (puede ? "" : " (no se puede)") << std::endl;
+                resultado = puede ? 1.0f : 0.0f;
+                hay = true;
+                return true;
+            }
+            if (clave == "captura")
+            {
+                resultado = static_cast<float>(g_captura.estado);
+                hay = true;
+                return true;
+            }
+            for (int a = 0; a < kAcciones && conValor; ++a)
+                if (clave == kClaves[a])
+                {
+                    asignarEnElMenu(a, static_cast<int>(std::lround(valor)), ahora);
+                    resultado = static_cast<float>(botonElegido(a));
+                    hay = true;
+                    return true;
+                }
+            return false;
+        }
+    }
+
 #if defined(PS2X_ENABLE_DEBUG_UI)
     std::vector<std::string> g_tamanosVentana;
     std::map<std::string, std::string> g_fotoPagina;
@@ -1119,6 +1420,8 @@ namespace
         const bool enLista = numero >= 0 && static_cast<size_t>(numero) < g_tamanosVentana.size();
         const std::vector<std::string> &opcionesPagina = f1::opciones_juego::clavesPagina(g_paginaOpciones);
         hay = true;
+        if (controlesPc::puente(clave, a.conValor, a.valor, hay, resultado))
+            return;
         if (clave == "prueba")
         {
             if (a.conValor)
@@ -1521,6 +1824,8 @@ namespace
     // - Widescreen option (odd/tasks/pantalla-ancha.md T2): every 10 reads it looks at the game's flag
     //   (f1_panoramica.h, *0x41586C + 0x28) and passes it to the presenter (ps2SetGameWidescreen, patch 0103) only when
     //   it changes or the profile pointer becomes valid. Always on: with aspecto = auto the window follows it.
+    // - PC controls (odd/tasks/controles-pc.md T4): after a read that returned a report, the remap while driving and the
+    //   press-to-assign wait of CONTROLES PC (controlesPc::aplicar and capturaEnInforme; port in a0, buffer in a2).
     // - PS2X_PRUEBA_FALLO=<acceso|excepcion|terminate|exit>:<seconds> (ps2_fallo.h, only to test the reports): that
     //   crash once, at <seconds> since the program started; without the variable it does nothing. exit: the game calls
     //   its exit(1) instead of that pad read. lua is not supported: F1 06's trigger raises a Lua error from a native of
@@ -1537,6 +1842,91 @@ namespace
         SET_GPR_U32(ctx, 4, 1u);
         ctx->pc = kExit;
         runtime->lookupFunction(kExit)(rdram, ctx, runtime);
+    }
+
+    // F1_SONDA_CONDUCIR=<dir> (odd/tasks/controles-pc.md T1, diagnostic only, off by default): to find F1 05's
+    // "driving" state, every second and whenever the pause server state changes it writes to <dir>/sonda.txt the time,
+    // that state (*(*0x415964 + 0x2C), what the Lua native pause.server_state 0x13D2E8 returns), the port 0 buttons
+    // and hex dumps of the structures that may hold it: *0x415964, *0x415B3C, the match *0x498C0C, and the player's
+    // driver and car (the first driver of *0x498DB4 whose computer bit at match + 0x27F8 is clear; driver + 0x30 = car).
+    // Only reads guest memory.
+    struct SondaConducir
+    {
+        std::ofstream salida;
+        double ultima = -10.0;
+        uint32_t estado = 0xFFFFFFFFu;
+        uint16_t botones = 0xFFFFu;
+        bool activa = false;
+    };
+    SondaConducir g_sonda; // only on the game thread
+
+    bool punteroJuego(uint32_t p)
+    {
+        return p >= 0x00100000u && p < 0x02000000u && (p & 3u) == 0u;
+    }
+
+    void volcarSonda(std::ostream &o, const uint8_t *rdram, const char *nombre, uint32_t base, uint32_t bytes)
+    {
+        o << nombre << ' ' << std::hex << base << std::dec;
+        if (!punteroJuego(base) || base + bytes > 0x02000000u)
+        {
+            o << " -\n";
+            return;
+        }
+        char hex[12];
+        for (uint32_t i = 0; i < bytes; i += 4u)
+        {
+            std::snprintf(hex, sizeof(hex), " %08x", f1::lua_volcado::leer32(rdram, base + i));
+            o << hex;
+        }
+        o << '\n';
+    }
+
+    void sondaConducir(const uint8_t *rdram, uint32_t datosPad)
+    {
+        using f1::lua_volcado::leer32;
+        const uint32_t servidor = leer32(rdram, 0x00415964u);
+        const uint32_t estado = punteroJuego(servidor) ? leer32(rdram, servidor + 0x2Cu) : 0xFFFFFFFFu;
+        uint16_t botones = 0xFFFFu;
+        if (punteroJuego(datosPad & ~3u))
+            std::memcpy(&botones, rdram + ((datosPad + 2u) & PS2_RAM_MASK), 2u);
+        const double t = segundosDesdeArranque();
+        const bool cambio = estado != g_sonda.estado || botones != g_sonda.botones;
+        if (cambio)
+            g_sonda.salida << "cambio t=" << t << " estado=" << static_cast<int32_t>(estado) << " botones=" << std::hex
+                           << botones << std::dec << '\n';
+        if (estado == g_sonda.estado && t - g_sonda.ultima < 1.0)
+        {
+            g_sonda.botones = botones;
+            return;
+        }
+        g_sonda.estado = estado;
+        g_sonda.botones = botones;
+        g_sonda.ultima = t;
+        const uint32_t partida = leer32(rdram, 0x00498C0Cu);
+        const uint32_t conductores = leer32(rdram, 0x00498DB4u);
+        uint32_t conductor = 0u;
+        uint64_t mascara = 0;
+        if (punteroJuego(partida) && punteroJuego(conductores))
+        {
+            mascara = leer32(rdram, partida + 0x27F8u) | (static_cast<uint64_t>(leer32(rdram, partida + 0x27FCu)) << 32);
+            for (uint32_t i = 0; i < 20u; ++i)
+                if ((mascara & (1ull << i)) == 0u)
+                {
+                    conductor = conductores + i * 0x328u;
+                    break;
+                }
+        }
+        const uint32_t coche = conductor != 0u ? leer32(rdram, conductor + 0x30u) : 0u;
+        std::ostream &o = g_sonda.salida;
+        o << "foto t=" << t << " estado=" << static_cast<int32_t>(estado) << " mascara=" << std::hex << mascara
+          << std::dec << '\n';
+        volcarSonda(o, rdram, "servidor", servidor, 0x200u);
+        volcarSonda(o, rdram, "g415b3c", leer32(rdram, 0x00415B3Cu), 0x200u);
+        volcarSonda(o, rdram, "partida", partida, 0x400u);
+        volcarSonda(o, rdram, "conductor", conductor, 0x328u);
+        volcarSonda(o, rdram, "coche", coche, 0xD00u);
+        o.flush();
     }
 
     void scePadReadDelJuego(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -1558,7 +1948,17 @@ namespace
             }
             f1FalloDePrueba(tipo);
         }
+        const uint32_t puertoPad = GPR_U32(ctx, 4);
+        const uint32_t datosPad = GPR_U32(ctx, 6);
         g_scePadReadOriginal(rdram, ctx, runtime);
+        if (GPR_U32(ctx, 2) != 0u && controlesPc::punteroGuest(datosPad & ~3u)) // a fresh report (the HLE returns 1)
+        {
+            const double ahora = segundosDesdeArranque();
+            controlesPc::aplicar(rdram, puertoPad, datosPad, ahora);
+            controlesPc::capturaEnInforme(rdram, puertoPad, datosPad, ahora);
+        }
+        if (g_sonda.activa)
+            sondaConducir(rdram, datosPad);
     }
 
     void instalarScePadRead(PS2Runtime &runtime)
@@ -1568,6 +1968,16 @@ namespace
             g_scePadReadOriginal = nullptr;
         if (g_scePadReadOriginal == nullptr)
             std::cout << "[f1-05] no se puede enganchar scePadRead (0x2EB168): sin opcion panoramica" << std::endl;
+        if (const char *dir = std::getenv("F1_SONDA_CONDUCIR"); dir != nullptr && *dir != '\0' &&
+                                                                 g_scePadReadOriginal != nullptr)
+        {
+            std::error_code error;
+            std::filesystem::create_directories(dir, error);
+            g_sonda.salida.open(std::filesystem::path(dir) / "sonda.txt");
+            g_sonda.activa = g_sonda.salida.is_open();
+            std::cout << "[f1-05:sonda] F1_SONDA_CONDUCIR " << (g_sonda.activa ? "en " : "sin poder abrir ") << dir
+                      << std::endl;
+        }
     }
 
     // After instalarScePadRead: the crash test goes in its hook.
@@ -1737,6 +2147,282 @@ namespace
                   << (gancho ? "puesto" : "sin poner") << (diag ? ", F1_FOV_DIAG" : "") << ")" << std::endl;
     }
 
+    // ---- The player car's physics capture (F1_FISICA_VOLCAR=<dir>; src/f1_fisica_volcado.h) ----
+    // Off by default: without the variable nothing is hooked. With it, every generated table entry (the entry and the
+    // resume addresses) of 0x3ACEA8, 0x399240, 0x172668 and 0x173268 goes through fisicaGancho<K>, which only reads
+    // guest memory and calls the original. F1_FISICA_PASOS substeps (default 600) from F1_FISICA_DESDE seconds since
+    // the program started: fisica.bin (FORMATO.txt), lineas.txt, one RAM dump in the middle and resumen.txt.
+    f1::fisica::Captura g_fisica;
+    PS2Runtime::RecompiledFunction g_fisicaOriginal[f1::fisica::kNumFunciones] = {};
+    std::filesystem::path g_fisicaDir;
+    std::ofstream g_fisicaBin;
+    std::ofstream g_fisicaLineas;
+    bool g_fisicaCerrada = false;
+    double g_fisicaInicio = -1.0;
+    uint32_t g_fisicaRamSubpaso = 0xFFFFFFFFu;
+    uint32_t g_fisicaRamSecuencia = 0u;
+
+    struct FisicaCoche // a car seen at 0x172668 from 0x178440 (ra 0x178CF8)
+    {
+        uint32_t conductor = 0u, vtabla = 0u, cocheDelConductor = 0u, veces = 0u, ra = 0u;
+        int indice = -1;
+        bool ia = true;
+        std::array<uint8_t, 8> paquete{};
+    };
+    std::map<uint32_t, FisicaCoche> g_fisicaCoches;
+    std::map<std::pair<uint8_t, uint32_t>, uint32_t> g_fisicaLlamadores; // (function, ra) -> entries, every car
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_fisicaRutas;     // (cars in the list, *0x48FACC) -> 0x399240s
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_fisicaCadencia;  // (0x172668, 0x399240 per player frame)
+    uint32_t g_fisicaDirCuadro = 0u, g_fisicaPasoCuadro = 0u;
+    uint32_t g_fisicaEntradas[f1::fisica::kNumFunciones] = {};           // every car, while capturing
+
+    void fisicaRegistro(uint8_t k, uint8_t fase, const uint8_t *rdram, const f1::fisica::Llamada &p)
+    {
+        using namespace f1::fisica;
+        const uint8_t *spr = ps2GetScratchpadHostPtr();
+        Registro r;
+        r.funcion = k;
+        r.fase = fase;
+        r.secuencia = g_fisica.secuencia++;
+        r.llamada = p.numero;
+        r.subpasos = p.subpasos;
+        r.cuadros = p.cuadros;
+        r.direccion = kFunciones[k].inicio;
+        r.ra = p.ra;
+        r.a0 = p.a0;
+        r.a1 = p.a1;
+        r.sp = p.sp;
+        r.coche = g_fisica.coche;
+        r.nSubpasos = leer32(rdram, spr, kSubpasos);
+        r.paso = leer32(rdram, spr, kPaso);
+        r.sinDma = leer32(rdram, spr, kSinDma);
+        r.reanudaciones = fase == kSalida ? p.reanudaciones : 0u;
+        if (k == kDireccion)
+            copiarGuest(rdram, spr, p.a1, kPaqueteBytes, r.paquete.data());
+        std::vector<uint8_t> ventana(kSprBytes), coche(kTamCoche);
+        copiarGuest(rdram, spr, kSprInicio, kSprBytes, ventana.data());
+        copiarGuest(rdram, spr, g_fisica.coche, kTamCoche, coche.data());
+        const std::vector<uint8_t> b = codificar(r, ventana.data(), coche.data());
+        g_fisicaBin.write(reinterpret_cast<const char *>(b.data()), static_cast<std::streamsize>(b.size()));
+        g_fisicaLineas << lineaRegistro(r);
+        if (k == kPasoCoches && fase == kSalida)
+        {
+            g_fisicaBin.flush();
+            g_fisicaLineas.flush();
+        }
+    }
+
+    void fisicaVolcarRam(const uint8_t *rdram, uint32_t subpaso)
+    {
+        const uint8_t *spr = ps2GetScratchpadHostPtr();
+        std::ofstream ram(g_fisicaDir / f1::fisica::nombreRam(subpaso), std::ios::binary | std::ios::trunc);
+        ram.write(reinterpret_cast<const char *>(rdram), static_cast<std::streamsize>(f1::fisica::kRamJuego));
+        std::vector<uint8_t> copia(f1::fisica::kSprTam, 0u);
+        if (spr != nullptr)
+            std::memcpy(copia.data(), spr, copia.size());
+        ram.write(reinterpret_cast<const char *>(copia.data()), static_cast<std::streamsize>(copia.size()));
+        g_fisicaRamSubpaso = subpaso;
+        g_fisicaRamSecuencia = g_fisica.secuencia - 1u;
+        std::cout << "[f1-05:fisica] RAM volcada en el subpaso " << subpaso << " (registro " << g_fisicaRamSecuencia
+                  << ", t=" << segundosDesdeArranque() << "): " << f1::fisica::nombreRam(subpaso)
+                  << (ram.good() ? "" : " (error al escribir)") << std::endl;
+    }
+
+    void fisicaResumen()
+    {
+        using namespace f1::fisica;
+        std::ofstream o(g_fisicaDir / "resumen.txt", std::ios::trunc);
+        char t[200];
+        o << "# F1 05 player car physics capture (F1_FISICA_VOLCAR); fisica.bin layout in FORMATO.txt\n";
+        std::snprintf(t, sizeof(t), "pasos=%u desde=%.1f inicio_t=%.2f fin_t=%.2f\n", g_fisica.pasos, g_fisica.desde,
+                      g_fisicaInicio, segundosDesdeArranque());
+        o << t;
+        o << "registros=" << g_fisica.secuencia << " llamadas=" << g_fisica.llamadas << " subpasos=" << g_fisica.subpasos
+          << " cuadros=" << g_fisica.cuadros << " salidas_perdidas=" << g_fisica.salidasPerdidas << '\n';
+        o << "ram=" << (g_fisicaRamSubpaso == 0xFFFFFFFFu ? std::string("no") : nombreRam(g_fisicaRamSubpaso))
+          << " subpaso=" << g_fisicaRamSubpaso << " registro=" << g_fisicaRamSecuencia << '\n';
+        size_t humanos = 0u;
+        for (const auto &par : g_fisicaCoches)
+            humanos += par.second.ia ? 0u : 1u;
+        o << "coche_jugador=" << hex32(g_fisica.coche) << " coches_sin_bit_ia=" << humanos << '\n';
+        o << "\n# cars seen at 0x172668 (0x178440's call returns to 0x178CF8): car driver index ai vtable(car+0x20C) "
+             "driver+0x30 calls packet_when_last_checked ra\n";
+        for (const auto &[coche, c] : g_fisicaCoches)
+        {
+            std::string paquete;
+            for (const uint8_t b : c.paquete)
+            {
+                char h[4];
+                std::snprintf(h, sizeof(h), "%02x", b);
+                paquete += h;
+            }
+            o << "coche " << hex32(coche) << ' ' << hex32(c.conductor) << ' ' << c.indice << ' ' << (c.ia ? "ia" : "humano")
+              << ' ' << hex32(c.vtabla) << ' ' << hex32(c.cocheDelConductor) << ' ' << c.veces << ' ' << paquete << ' '
+              << hex32(c.ra) << (coche == g_fisica.coche ? " <- jugador" : "") << '\n';
+        }
+        o << "\n# entries of each function and caller while capturing (every car): function ra entries\n";
+        for (const auto &[clave, n] : g_fisicaLlamadores)
+            o << "llamador " << kFunciones[clave.first].nombre << ' ' << hex32(clave.second) << ' ' << n << '\n';
+        for (uint8_t k = 0; k < kNumFunciones; ++k)
+            o << "entradas " << kFunciones[k].nombre << ' ' << g_fisicaEntradas[k] << '\n';
+        o << "\n# 0x399240 while capturing: cars_in_list *0x48FACC path calls\n";
+        for (const auto &[clave, n] : g_fisicaRutas)
+            o << "ruta " << clave.first << ' ' << clave.second << ' '
+              << (clave.second == 0u && clave.first > 3u ? "dma" : "0x3ACEA8") << ' ' << n << '\n';
+        o << "\n# per player frame (between two player 0x173268 entries): 0x172668_calls 0x399240_calls frames\n";
+        for (const auto &[clave, n] : g_fisicaCadencia)
+            o << "cadencia " << clave.first << ' ' << clave.second << ' ' << n << '\n';
+    }
+
+    void fisicaCerrar()
+    {
+        g_fisicaCerrada = true;
+        g_fisicaBin.close();
+        g_fisicaLineas.close();
+        fisicaResumen();
+        std::cout << "[f1-05:fisica] captura terminada t=" << segundosDesdeArranque() << ": " << g_fisica.secuencia
+                  << " registros, " << g_fisica.subpasos << " subpasos, " << g_fisica.cuadros << " cuadros, "
+                  << g_fisica.salidasPerdidas << " salidas perdidas" << std::endl;
+    }
+
+    void fisicaEntrada(uint8_t k, const uint8_t *rdram, uint32_t a0, uint32_t a1, uint32_t ra, uint32_t sp)
+    {
+        using namespace f1::fisica;
+        const uint8_t *spr = ps2GetScratchpadHostPtr();
+        // Every steering call is looked at until the player's car is found (the AI bits may be set after the first
+        // calls); the first sighting of each car is logged, with its caller.
+        if (k == kDireccion && !g_fisica.acabada)
+        {
+            FisicaCoche &c = g_fisicaCoches[a0];
+            const bool primera = c.veces++ == 0u;
+            if (primera || g_fisica.coche == 0u)
+            {
+                c.ra = ra;
+                c.conductor = leer32(rdram, spr, a0 + kCocheConductor);
+                c.vtabla = leer32(rdram, spr, a0 + 0x20Cu);
+                c.cocheDelConductor = leer32(rdram, spr, c.conductor + kConductorCoche);
+                const auto indice = indiceConductor(c.conductor, leer32(rdram, spr, kConductores));
+                c.indice = indice ? static_cast<int>(*indice) : -1;
+                const uint64_t mascara = leer64(rdram, spr, leer32(rdram, spr, kPartida) + kMascaraIA);
+                c.ia = !indice || esIA(mascara, *indice);
+                copiarGuest(rdram, spr, a1, 8u, c.paquete.data());
+                if (primera && g_fisicaCoches.size() <= 40u)
+                    std::cout << "[f1-05:fisica] direccion: coche " << hex32(a0) << " ra " << hex32(ra) << " conductor "
+                              << hex32(c.conductor) << " indice " << c.indice << " mascara 0x" << std::hex << mascara
+                              << std::dec << " vtabla " << hex32(c.vtabla) << " conductor+0x30 "
+                              << hex32(c.cocheDelConductor) << " t=" << segundosDesdeArranque() << std::endl;
+                if (!c.ia && g_fisica.coche == 0u)
+                {
+                    std::cout << "[f1-05:fisica] coche sin el bit de IA: " << hex32(a0) << " conductor "
+                              << hex32(c.conductor) << " indice " << c.indice << " mascara 0x" << std::hex << mascara
+                              << std::dec << " t=" << segundosDesdeArranque()
+                              << " ra " << hex32(ra) << " (el jugador)" << std::endl;
+                    g_fisica.coche = a0;
+                }
+            }
+        }
+        const double t = segundosDesdeArranque();
+        const bool grabado = g_fisica.entrar(k, a0, a1, ra, sp, t);
+        if (!g_fisica.empezada || g_fisicaCerrada)
+            return;
+        if (g_fisica.cerrable()) // finished, and a call whose exit was never seen has just been dropped
+        {
+            fisicaCerrar();
+            return;
+        }
+        if (!g_fisica.acabada)
+        {
+            ++g_fisicaLlamadores[{k, ra}];
+            ++g_fisicaEntradas[k];
+            if (k == kPasoCoches)
+            {
+                const uint32_t coches = (leer32(rdram, spr, a0 + 4u) - leer32(rdram, spr, a0)) / 4u;
+                ++g_fisicaRutas[{coches, leer32(rdram, spr, kSinDma)}];
+            }
+        }
+        if (!grabado)
+            return;
+        if (g_fisicaInicio < 0.0)
+        {
+            g_fisicaInicio = t;
+            std::cout << "[f1-05:fisica] captura empezada t=" << t << " coche " << hex32(g_fisica.coche) << " pasos "
+                      << g_fisica.pasos << std::endl;
+        }
+        if (k == kPorCuadro)
+        {
+            if (g_fisica.cuadros > 1u)
+                ++g_fisicaCadencia[{g_fisicaDirCuadro, g_fisicaPasoCuadro}];
+            g_fisicaDirCuadro = g_fisicaPasoCuadro = 0u;
+        }
+        else if (k == kDireccion)
+            ++g_fisicaDirCuadro;
+        else if (k == kPasoCoches)
+            ++g_fisicaPasoCuadro;
+        fisicaRegistro(k, kEntrada, rdram, g_fisica.pendientes[k]);
+        if (k == kPasoCoches && g_fisica.ramAhora())
+            fisicaVolcarRam(rdram, g_fisica.pendientes[k].subpasos);
+    }
+
+    template <uint8_t K>
+    void fisicaGancho(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        using namespace f1::fisica;
+        if (ctx->pc == kFunciones[K].inicio)
+            fisicaEntrada(K, rdram, GPR_U32(ctx, 4), GPR_U32(ctx, 5), GPR_U32(ctx, 31), GPR_U32(ctx, 29));
+        else
+            g_fisica.reanudar(K); // a resumed part (after a checkpoint) of the call that entered last
+        g_fisicaOriginal[K](rdram, ctx, runtime);
+        if (g_fisicaCerrada || !g_fisica.salir(K, ctx->pc, GPR_U32(ctx, 29)))
+            return;
+        fisicaRegistro(K, kSalida, rdram, g_fisica.pendientes[K]);
+        if (g_fisica.cerrable())
+            fisicaCerrar();
+    }
+
+    template <uint8_t K>
+    int instalarFisicaFuncion(PS2Runtime &runtime)
+    {
+        const f1::fisica::Funcion &f = f1::fisica::kFunciones[K];
+        if (!runtime.hasFunction(f.inicio))
+            return 0;
+        g_fisicaOriginal[K] = runtime.lookupFunction(f.inicio);
+        int puestos = 0;
+        for (uint32_t direccion = f.inicio; direccion < f.fin; direccion += 4u)
+            if (runtime.hasFunction(direccion) && runtime.lookupFunction(direccion) == g_fisicaOriginal[K] &&
+                runtime.replaceFunction(direccion, fisicaGancho<K>))
+                ++puestos;
+        return puestos;
+    }
+
+    void instalarFisica(PS2Runtime &runtime)
+    {
+        using namespace f1::fisica;
+        const char *carpeta = std::getenv("F1_FISICA_VOLCAR");
+        if (carpeta == nullptr || *carpeta == '\0')
+            return;
+        g_fisica.pasos = pasos(std::getenv("F1_FISICA_PASOS"));
+        g_fisica.desde = desde(std::getenv("F1_FISICA_DESDE"));
+        g_fisicaDir = carpeta;
+        std::error_code error;
+        std::filesystem::create_directories(g_fisicaDir, error);
+        g_fisicaBin.open(g_fisicaDir / "fisica.bin", std::ios::binary | std::ios::trunc);
+        g_fisicaLineas.open(g_fisicaDir / "lineas.txt", std::ios::trunc);
+        g_fisicaLineas << cabeceraLineas();
+        std::ofstream(g_fisicaDir / "FORMATO.txt", std::ios::trunc) << formato();
+        if (!g_fisicaBin || !g_fisicaLineas)
+        {
+            std::cout << "[f1-05:fisica] no se puede escribir en " << g_fisicaDir.string() << ": sin captura" << std::endl;
+            return;
+        }
+        const int integrador = instalarFisicaFuncion<kIntegrador>(runtime);
+        const int paso = instalarFisicaFuncion<kPasoCoches>(runtime);
+        const int direccion = instalarFisicaFuncion<kDireccion>(runtime);
+        const int cuadro = instalarFisicaFuncion<kPorCuadro>(runtime);
+        std::cout << "[f1-05:fisica] F1_FISICA_VOLCAR=" << g_fisicaDir.string() << " pasos=" << g_fisica.pasos
+                  << " desde=" << g_fisica.desde << " ganchos (entrada y reanudaciones) integrador=" << integrador
+                  << " paso=" << paso << " direccion=" << direccion << " cuadro=" << cuadro << std::endl;
+    }
+
     // "[salida] partida:" (ps2x::salida::registrarPartida) is not registered: F1 05 has no evidence-backed source for
     // menu/race (ps2x::raceOnScreen needs noteRaceCameraFrame, which only F1 06's hooks call) nor for the circuit, so
     // the runtime default (no partida line) is kept rather than a wrong "estado=menu" during a race.
@@ -1758,6 +2444,7 @@ namespace
         instalarLetras(runtime);
         instalarLua(runtime);
         instalarCampoVision(runtime);
+        instalarFisica(runtime);
         arrancarPulsaciones();
         arrancarAb();
         arrancarVolcadoGs(runtime);

@@ -1,0 +1,168 @@
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index 3456648..ea85de5 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -1,4 +1,5 @@
+ #include "MiniTest.h"
++#include "ps2_options.h"
+ #include "../../../../src/f1_opciones_juego.h" // F1 05's src/, the header its f1_overrides.cpp uses
+ 
+ #include <cstring>
+@@ -79,6 +80,14 @@ namespace
+             return nullptr;
+         return f1::opciones_juego::cuerpoPagina(clave);
+     }
++
++    size_t veces(const std::string &texto, const std::string &trozo)
++    {
++        size_t n = 0;
++        for (size_t p = texto.find(trozo); p != std::string::npos; p = texto.find(trozo, p + 1))
++            ++n;
++        return n;
++    }
+ }
+ 
+ void register_ps2_f1_opciones_juego_tests()
+@@ -134,17 +143,23 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(cuerpo("=ps2x:ajustes-pc") == f1::opciones_juego::kPaginaAjustesPc, "PC SETTINGS");
+             t.IsTrue(cuerpo("=ps2x:pantalla-pc") == f1::opciones_juego::kPaginaPantallaPc, "PC DISPLAY");
+             t.IsTrue(cuerpo("=ps2x:GRAFICOS-PC") == f1::opciones_juego::kPaginaGraficosPc, "any case (claveTrozo)");
+-            t.IsTrue(cuerpo("=ps2x:controles-pc") == nullptr, "F1 06's PC CONTROLS: not in F1 05");
++            t.IsTrue(cuerpo("=ps2x:controles-pc") == f1::opciones_juego::kPaginaControlesPc,
++                     "PC CONTROLS (controles-pc T5)");
+             t.IsTrue(cuerpo("=ps2x:juego-en-red") == nullptr, "F1 06's PC NETPLAY: not in F1 05");
+             t.IsTrue(cuerpo("=ps2x:" + kPantalla) == nullptr, "a game chunk's original is no page");
+             t.IsTrue(f1::opciones_juego::cuerpoPagina("") == nullptr, "empty");
+             const std::string host = f1::opciones_juego::kExtensionPantalla;
+-            for (const char *nombre : {"=ps2x:opciones-pc", "=ps2x:graficos-pc", "=ps2x:ajustes-pc", "=ps2x:pantalla-pc"})
++            for (const char *nombre : {"=ps2x:opciones-pc", "=ps2x:graficos-pc", "=ps2x:ajustes-pc", "=ps2x:pantalla-pc",
++                                       "=ps2x:controles-pc"})
+                 t.IsTrue(host.find(std::string("\"") + nombre + "\"") != std::string::npos,
+                          std::string("the host asks for ") + nombre);
+             t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[1] = \"=ps2x:graficos-pc\", [2] = \"=ps2x:ajustes-pc\", "
+                                                                        "[3] = \"=ps2x:pantalla-pc\",\n    [5] = \"=ps2x:opciones-pc\""),
+                      "page numbers: 1 graphics, 2 settings, 3 display, 5 the list");
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[5] = \"=ps2x:opciones-pc\", [6] = \"=ps2x:controles-pc\"}"),
++                     "6 PC CONTROLS, the runtime's controls page (gameOptionsPageKeys(6))");
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[6] = {\"CONTROLES PC\", \"PC CONTROLS\"}"),
++                     "its title, Spanish and English");
+         });
+ 
+         tc.Run("PC pages: the runtime options of pages 1-3 (only those F1 05's runtime applies), none for 0, 5 or others",
+@@ -161,7 +176,13 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(f1::opciones_juego::clavesPagina(0).empty(), "0: the game's rows");
+             t.IsTrue(f1::opciones_juego::clavesPagina(5).empty(), "5: the list");
+             t.IsTrue(f1::opciones_juego::clavesPagina(4).empty(), "4: F1 06's NETPLAY, not here");
+-            t.IsTrue(f1::opciones_juego::clavesPagina(6).empty(), "6: F1 06's CONTROLS, not here");
++            t.IsTrue(f1::opciones_juego::clavesPagina(6) ==
++                         V{"boton_acelerar", "boton_frenar", "boton_subir_marcha", "boton_bajar_marcha",
++                           "boton_mirar_atras", "boton_camara", "zona_muerta"},
++                     "6 PC CONTROLS: the six driving buttons and the dead zone");
++            t.IsTrue(f1::opciones_juego::clavesPagina(6) == ps2x::gameOptionsPageKeys(6),
++                     "6: the same keys as the runtime's controls page (recordar/descartar/por_defecto)");
++            t.IsTrue(f1::opciones_juego::clavesPagina(7).empty(), "7: none");
+             t.IsTrue(f1::opciones_juego::clavesPagina(-1).empty(), "negative");
+             const char *cuerpos[] = {nullptr, f1::opciones_juego::kPaginaGraficosPc, f1::opciones_juego::kPaginaAjustesPc,
+                                      f1::opciones_juego::kPaginaPantallaPc};
+@@ -258,6 +279,83 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(uno < tres && tres < dos, "in that order");
+         });
+ 
++        tc.Run("PC CONTROLS: six actions with PRESS A BUTTON... and the eight buttons as text, then the dead zone (S2, S3)",
++               [](TestCase &t)
++        {
++            const std::string p = f1::opciones_juego::kPaginaControlesPc;
++            const char *acciones[][3] = {
++                {"boton_acelerar", "ACELERAR", "ACCELERATE"},
++                {"boton_frenar", "FRENAR", "BRAKE"},
++                {"boton_subir_marcha", "SUBIR MARCHA", "GEAR UP"},
++                {"boton_bajar_marcha", "BAJAR MARCHA", "GEAR DOWN"},
++                {"boton_mirar_atras", "MIRAR ATR\\195\\129S", "LOOK BACK"},
++                {"boton_camara", "CAMBIAR VISTA", "CHANGE VIEW"},
++            };
++            size_t antes = 0;
++            for (int a = 0; a < 6; ++a)
++            {
++                const std::string fila = std::string("control(\"") + acciones[a][0] + "\", T(\"" + acciones[a][1] +
++                                         "\", \"" + acciones[a][2] + "\")";
++                const size_t at = p.find(fila);
++                t.IsTrue(at != std::string::npos, std::string("the row ") + acciones[a][2]);
++                t.IsTrue(at == std::string::npos || at > antes, std::string(acciones[a][2]) + " in order");
++                antes = at == std::string::npos ? antes : at;
++            }
++            t.Equals(veces(p, "\n  control(\""), size_t(6), "six action rows");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaControlesPc,
++                              "local botones = {{\"X\", 0}, {T(\"CUADRADO\", \"SQUARE\"), 1}, {T(\"C\\195\\141RCULO\", \"CIRCLE\"), 2}, "
++                              "{\"L1\", 3}, {\"R1\", 4},\n    {\"L2\", 5}, {\"R2\", 6}, {T(\"TRI\\195\\129NGULO\", \"TRIANGLE\"), 7}}"),
++                     "the eight buttons as text (the font has no symbols), the runtime's numbers 0-7");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaControlesPc,
++                              "local valores = {{T(\"PULSA UN BOT\\195\\147N...\", \"PRESS A BUTTON...\"), -1}}"),
++                     "the waiting value -1, shown only while waiting");
++            const size_t zona = p.find("A.fila(lista, \"zona_muerta\", T(\"ZONA MUERTA\", \"DEAD ZONE\"),");
++            t.IsTrue(zona != std::string::npos && zona > antes, "ZONA MUERTA after the six actions");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaControlesPc,
++                              "{{T(\"AUTOM\\195\\129TICA\", \"AUTOMATIC\"), 0}, {\"0 %\", 1}, {\"5 %\", 2}, {\"10 %\", 3}, "
++                              "{\"15 %\", 4}, {\"20 %\", 5}, {\"25 %\", 6}, {\"30 %\", 7}}"),
++                     "AUTOMATIC, 0 % ... 30 % (the runtime's choice indices: automatica first)");
++        });
++
++        tc.Run("PC CONTROLS: X waits for a button (capturar/captura), arrows skip the -1, rows never revert alone",
++               [](TestCase &t)
++        {
++            const char *p = f1::opciones_juego::kPaginaControlesPc;
++            t.IsTrue(contiene(p, "G(\"ps2x:capturar\", accion) ~= 1 then return end"), "X starts the wait (the bridge)");
++            t.IsTrue(contiene(p, "local c = G(\"ps2x:captura\")\n        if c == 1 then return -1 end"),
++                     "while waiting the row shows PRESS A BUTTON...");
++            t.IsTrue(contiene(p, "item.mValueCount = 1"), "no arrows while waiting");
++            t.IsTrue(contiene(p, "item.mValueCount = table.getn(item.mValues)"), "arrows back after it");
++            t.IsTrue(contiene(p, "if v == -1 then"), "the arrows skip the -1");
++            t.IsTrue(contiene(p, "item.revert = function() end"),
++                     "no row reverts alone (Triangle discards the whole page)");
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla,
++                              "if f and f[1].ps2xCapturar then return f[1].ps2xCapturar() end"),
++                     "the host's X on an action row starts the wait instead of saving");
++            const std::string e = f1::opciones_juego::kExtensionPantalla;
++            t.IsTrue(e.find("f[1].ps2xCapturar()") < e.find("G(\"ps2x:guardar\")\n    sfx.play(sfx.accept)\n    abrir(5, S.fila)"),
++                     "before the save of the other rows");
++        });
++
++        tc.Run("PC CONTROLS: ACCEPT saves; DEFAULT VALUES only in the main menu (S4); 9 rows main, 8 in the pause",
++               [](TestCase &t)
++        {
++            const std::string p = f1::opciones_juego::kPaginaControlesPc;
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaControlesPc, "if not A.pausa then\n    A.defecto(lista, "),
++                     "DEFAULT VALUES only out of the pause");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaControlesPc, "A.entrada(lista, nil, T(\"ACEPTAR\", \"ACCEPT\"),"),
++                     "the last row ACCEPT: X saves and goes back (no page to open)");
++            t.IsTrue(p.find("A.defecto(lista, ") < p.find("A.entrada(lista, nil, T(\"ACEPTAR\""), "ACCEPT the last one");
++            // control() rows, then the rows with a literal key (control's own A.fila(lista, clave, ...) is not one).
++            const size_t filas = veces(p, "\n  control(\"") + veces(p, "A.fila(lista, \"") + veces(p, "A.entrada(");
++            t.Equals(filas + veces(p, "A.defecto("), size_t(9), "main menu: 6 actions, dead zone, defaults, accept");
++            t.Equals(filas, size_t(8), "pause: 6 actions, dead zone, accept");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "A.entrada(lista, 6, T(\"CONTROLES PC\", \"PC CONTROLS\"),"),
++                     "the list opens it (main menu and pause share the list)");
++            const std::string lista = f1::opciones_juego::kPaginaOpcionesPc;
++            t.IsTrue(lista.find("A.entrada(lista, 2, ") < lista.find("A.entrada(lista, 6, "), "after PC SETTINGS");
++        });
++
+         tc.Run("PC pages: Spanish and English by the game's language, accents as decimal escapes, the game's ON/OFF",
+                [](TestCase &t)
+         {
+@@ -269,7 +367,7 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaGraficosPc, "{{\"OFF\", 0}, {\"ON\", 1}}"), "the game's ON/OFF keys");
+             for (const char *pagina : {f1::opciones_juego::kPaginaOpcionesPc, f1::opciones_juego::kPaginaGraficosPc,
+                                        f1::opciones_juego::kPaginaAjustesPc, f1::opciones_juego::kPaginaPantallaPc,
+-                                       f1::opciones_juego::kExtensionPantalla})
++                                       f1::opciones_juego::kPaginaControlesPc, f1::opciones_juego::kExtensionPantalla})
+             {
+                 bool ascii = true;
+                 for (const char *c = pagina; *c != '\0'; ++c)
+@@ -381,7 +479,7 @@ void register_ps2_f1_opciones_juego_tests()
+                      "a page that did not load (no rows): the stock screen, not an empty menu");
+             for (const char *texto : {f1::opciones_juego::kExtensionPantalla, f1::opciones_juego::kPaginaOpcionesPc,
+                                       f1::opciones_juego::kPaginaGraficosPc, f1::opciones_juego::kPaginaAjustesPc,
+-                                      f1::opciones_juego::kPaginaPantallaPc})
++                                      f1::opciones_juego::kPaginaPantallaPc, f1::opciones_juego::kPaginaControlesPc})
+             {
+                 std::string resto = texto;
+                 for (const char *permitido : {"game.language", "game.spanish", "game.pausepad", "game and "})

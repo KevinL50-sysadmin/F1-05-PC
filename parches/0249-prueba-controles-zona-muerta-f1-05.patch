@@ -1,0 +1,334 @@
+diff --git a/ps2xTest/src/pad_input_tests.cpp b/ps2xTest/src/pad_input_tests.cpp
+index 2f02ef2..d50b77b 100644
+--- a/ps2xTest/src/pad_input_tests.cpp
++++ b/ps2xTest/src/pad_input_tests.cpp
+@@ -695,5 +695,59 @@ void register_pad_input_tests()
+             t.Equals(ps2x::rumbleIntensityFromText("mucha"), 100, "not a number: 100 %");
+             t.Equals(ps2x::rumbleIntensityFromText("150"), 100, "clamped to 100");
+         });
++
++        // F1 05 controles-pc T2 (S3): settings.ini zona_muerta, the sticks' dead zone: automatica (controls.ini's
++        // zona_muerta of each player) or 0-30 %, live; the wheel's (zona_muerta_volante) does not change.
++        tc.Run("the zona_muerta option sets the sticks' dead zone live; automatica keeps controls.ini's", [](TestCase &t)
++               {
++            t.Equals(ps2x::stickDeadzoneFromText(nullptr), -1, "unset: automatica");
++            t.Equals(ps2x::stickDeadzoneFromText("automatica"), -1, "automatica");
++            t.Equals(ps2x::stickDeadzoneFromText("0"), 0, "0 %");
++            t.Equals(ps2x::stickDeadzoneFromText("30"), 30, "30 %");
++            t.Equals(ps2x::stickDeadzoneFromText("35"), -1, "past 30: automatica");
++            t.Equals(ps2x::stickDeadzoneFromText("12"), -1, "between the steps: automatica");
++            t.Equals(ps2x::stickDeadzoneFromText("abc"), -1, "not a number: automatica");
++
++            const auto leftX = [](const std::string &ini, float x) { return ps2x::padReportFromSticks(ini, x, 0.0f, 0.0f, 0.0f)[6]; };
++            ps2x::setStickDeadzoneOption(-1);
++            t.Equals(ps2x::stickDeadzoneOption(), -1, "automatica set");
++            t.Equals(leftX("", 0.1f), uint8_t{128}, "automatica: inside controls.ini's 0.15, centred");
++            t.Equals(leftX("zona_muerta = 0.05\n", 0.1f), uint8_t{134}, "automatica: controls.ini's 0.05 lets it through");
++            t.Equals(leftX("", 1.0f), uint8_t{255}, "automatica: full right");
++
++            ps2x::setStickDeadzoneOption(0);
++            t.Equals(ps2x::stickDeadzoneOption(), 0, "0 % set");
++            t.Equals(leftX("", 0.1f), uint8_t{140}, "0 %: a small push passes");
++            t.Equals(leftX("", -0.1f), uint8_t{115}, "0 %: to the left too");
++            t.IsTrue(ps2x::padReportFromSticks("", 0.0f, 0.0f, 0.1f, 0.0f)[4] == uint8_t{140}, "0 %: the right stick too");
++            t.IsTrue(ps2x::padReportFromSticks("", 0.1f, 0.0f, 0.0f, 0.0f) ==
++                         ps2x::padReportFromSticks("zona_muerta = 0\n", 0.1f, 0.0f, 0.0f, 0.0f),
++                     "0 % is controls.ini's zona_muerta = 0");
++
++            ps2x::setStickDeadzoneOption(30);
++            t.Equals(leftX("", 0.25f), uint8_t{128}, "30 %: 25 % of the way is still centred");
++            t.Equals(leftX("zona_muerta = 0.05\n", 0.25f), uint8_t{128}, "30 %: whatever controls.ini says");
++            t.Equals(leftX("", 0.5f), uint8_t{164}, "30 %: the rest scaled from the edge of the dead zone");
++            t.Equals(leftX("", 1.0f), uint8_t{255}, "30 %: full right is still full");
++            ps2x::setStickDeadzoneOption(-1);
++            t.IsTrue(ps2x::padReportFromSticks("zona_muerta = 0.3\n", 0.5f, 0.0f, 0.0f, 0.0f)[6] == uint8_t{164},
++                     "30 % is controls.ini's zona_muerta = 0.3");
++
++            // The wheel as a stick keeps zona_muerta_volante.
++            ps2_pad_win::JoystickState wheel;
++            wheel.present = true;
++            wheel.axes[1] = 1.0f;
++            wheel.axes[2] = 1.0f;
++            wheel.axes[5] = 1.0f;
++            wheel.pov = -1;
++            wheel.axes[0] = 0.1f;
++            const auto automatic = ps2x::padReportFromWheel("", wheel, true);
++            ps2x::setStickDeadzoneOption(30);
++            const auto thirty = ps2x::padReportFromWheel("", wheel, true);
++            ps2x::setStickDeadzoneOption(-1);
++            t.IsTrue(automatic[6] > uint8_t{128}, "the wheel turns the stick");
++            t.IsTrue(automatic == thirty, "and zona_muerta does not change it");
++            t.Equals(ps2x::stickDeadzoneOption(), -1, "back to automatica");
++        });
+     });
+ }
+diff --git a/ps2xTest/src/ps2_options_menu_tests.cpp b/ps2xTest/src/ps2_options_menu_tests.cpp
+index ff982d0..1414338 100644
+--- a/ps2xTest/src/ps2_options_menu_tests.cpp
++++ b/ps2xTest/src/ps2_options_menu_tests.cpp
+@@ -99,15 +99,22 @@ namespace
+     }
+ 
+     // Fase 4 (odd/tasks/sin-extras.md T1): the settings.ini rows of F1 06's PC extras and the platform rows that stay.
+-    constexpr const char *kExtraKeys[] = {"saltar_intro",       "daltonismo",         "tecla_foto",      "hud",
+-                                          "tecla_hud",          "cargas_rapidas",     "tecla_modo_foto",
+-                                          "detalle_coches",     "distancia_circuito", "dificultad_ia",   "red_puerto",
+-                                          "red_calidad",        "red_publicas",       "boton_acelerar",  "boton_frenar",
+-                                          "boton_subir_marcha", "boton_bajar_marcha", "boton_mirar_atras"};
++    // F1 05 controles-pc T2: the driving buttons are not extras any more, and zona_muerta is new.
++    constexpr const char *kExtraKeys[] = {"saltar_intro",   "daltonismo",     "tecla_foto",         "hud",
++                                          "tecla_hud",      "cargas_rapidas", "tecla_modo_foto",    "detalle_coches",
++                                          "distancia_circuito", "dificultad_ia", "red_puerto",       "red_calidad",
++                                          "red_publicas"};
+     constexpr const char *kPlatformKeys[] = {"pantalla",      "tamano_ventana",  "aspecto",        "filtro",
+                                              "vsync",         "mostrar_fps",     "volumen",        "registro",
+                                              "vigilante",     "gs",              "supersampling",  "alta_resolucion",
+-                                             "latencia_audio", "audio_mono",     "vibracion",      "fov"};
++                                             "latencia_audio", "audio_mono",     "vibracion",      "fov",
++                                             "zona_muerta",   "boton_acelerar",  "boton_frenar",   "boton_subir_marcha",
++                                             "boton_bajar_marcha", "boton_mirar_atras", "boton_camara"};
++
++    // F1 05 controles-pc T2: the game's own DualShock 2 layout A (CONTROLLER SETTINGS, ControllerDualShock2.lua).
++    const std::vector<std::pair<const char *, const char *>> kF105DrivingDefaults = {
++        {"boton_acelerar", "cruz"},   {"boton_frenar", "cuadrado"},     {"boton_subir_marcha", "r1"},
++        {"boton_bajar_marcha", "l1"}, {"boton_mirar_atras", "r2"},      {"boton_camara", "triangulo"}};
+ 
+     // The tests of F1 06's PC extras run only with them on (PS2X_GAME_PC_EXTRAS 1); the fase 4 ones only with them off.
+     void runWithExtras(TestCase &tc, const std::string &name, TestRunnerCallback fn)
+@@ -209,8 +216,11 @@ void register_ps2_options_menu_tests()
+             t.IsTrue(ps2x::gameOptionsPageKeys(2) == Keys{"latencia_audio", "audio_mono", "vibracion", "fov"},
+                      "PC SETTINGS: the platform rows only (F1 05 T10: and the field of view)");
+             t.IsTrue(ps2x::gameOptionsPageKeys(3) == Keys{"aspecto", "tamano_ventana", "gs"}, "PC DISPLAY as before");
+-            t.IsTrue(ps2x::gameOptionsPageKeys(4).empty() && ps2x::gameOptionsPageKeys(6).empty(),
+-                     "PC NETPLAY and PC CONTROLS: none");
++            t.IsTrue(ps2x::gameOptionsPageKeys(4).empty(), "PC NETPLAY: none");
++            t.IsTrue(ps2x::gameOptionsPageKeys(6) == Keys{"boton_acelerar", "boton_frenar", "boton_subir_marcha",
++                                                           "boton_bajar_marcha", "boton_mirar_atras", "boton_camara",
++                                                           "zona_muerta"},
++                     "PC CONTROLS (controles-pc T2): the six driving buttons and the stick's dead zone");
+         });
+ 
+         runWithoutExtras(tc,
+@@ -219,22 +229,24 @@ void register_ps2_options_menu_tests()
+         {
+             const std::string older = "filtro = crt\nvolumen = 40\nsaltar_intro = 1\ndaltonismo = tritanopia\n"
+                                       "tecla_foto = f9\nhud = oculto\ntecla_hud = f7\nfov = 20\nred_puerto = 50700\n"
+-                                      "boton_acelerar = r2\nboton_subir_marcha = cruz\ndificultad_ia = 40\n";
++                                      "boton_acelerar = r1\nboton_subir_marcha = cruz\ndificultad_ia = 40\n";
+             const ps2x::OptionsFile parsed = ps2x::parseOptions(older, "settings.ini");
+             t.Equals(parsed.values.at("filtro"), std::string("crt"), "the platform rows are read");
+             t.Equals(parsed.values.at("volumen"), std::string("40"), "all of them");
+             for (const char *key : kExtraKeys)
+                 t.IsTrue(parsed.values.count(key) == 0u, std::string("no value for ") + key);
+-            t.Equals(parsed.warnings.size(), size_t{9u}, "one warning per extras row (fov is F1 05's too: T10)");
++            t.Equals(parsed.warnings.size(), size_t{7u},
++                     "one warning per extras row (fov is F1 05's too: T10; the driving buttons: controles-pc T2)");
+             t.Equals(parsed.values.at("fov"), std::string("20"), "fov is read");
++            t.Equals(parsed.values.at("boton_acelerar"), std::string("r1"), "the driving buttons are read");
++            t.Equals(parsed.values.at("boton_subir_marcha"), std::string("cruz"), "both of them");
+             for (const std::string &warning : parsed.warnings)
+                 t.IsTrue(contains(warning, "opcion desconocida") && contains(warning, "se ignora"),
+                          "only unknown-key warnings: " + warning);
+             for (const ps2x::EnvironmentSetting &setting : ps2x::optionsEnvironment(parsed, environmentOf({})))
+                 t.IsFalse(setting.variable == "PS2X_DALTONISMO" || setting.variable == "PS2X_TECLA_FOTO" ||
+                               setting.variable == "PS2X_TECLA_MODO_FOTO" || setting.variable == "PS2X_HUD" ||
+-                              setting.variable.rfind("PS2X_RED_", 0) == 0 ||
+-                              setting.variable.rfind("PS2X_BOTON_", 0) == 0,
++                              setting.variable.rfind("PS2X_RED_", 0) == 0,
+                           "no variable of an extra: " + setting.variable);
+             const std::string rewritten = ps2x::rewriteOptionsText(older, parsed.values, false);
+             t.IsTrue(contains(rewritten, "filtro = crt\n"), "the platform value in its place");
+@@ -791,6 +803,175 @@ void register_ps2_options_menu_tests()
+             t.Equals(model.current.at("fov"), std::string("0"), "DEFAULT VALUES: back to the game's");
+         });
+ 
++        // F1 05 controles-pc T2 (S2): the driving buttons come back without the other PC extras, with F1 05's own
++        // defaults (its DualShock 2 layout A: X accelerates, square brakes, R1/L1 change gear, R2 looks back and
++        // triangle changes the camera) and triangle as one more choice.
++        runWithoutExtras(tc, "F1 05: the driving button options, their defaults, variables, choices and numbers",
++                         [](TestCase &t)
++        {
++            for (const auto &[key, value] : kF105DrivingDefaults)
++            {
++                t.Equals(ps2x::parseOptions("").values.at(key), std::string(value), std::string(key) + ": F1 05's");
++                t.Equals(fileValue("", key, true), std::string(value), std::string(key) + ": also in development");
++                t.IsTrue(contains(ps2x::defaultOptionsText(false), std::string("\n") + key + " = " + value + "\n"),
++                         std::string(key) + ": the template has it");
++                t.IsFalse(ps2x::pcExtraOption(key), std::string(key) + ": not an extra");
++            }
++            t.IsTrue(ps2x::parseOptions(ps2x::defaultOptionsText(false)).warnings.empty(), "the template gives no warning");
++
++            const ps2x::OptionsFile file = ps2x::parseOptions("boton_subir_marcha = r2\nboton_mirar_atras = circulo\n"
++                                                              "boton_bajar_marcha = L2\nboton_camara = l1\n");
++            t.IsTrue(file.warnings.empty(), "valid buttons on different actions give no warning");
++            t.Equals(file.values.at("boton_bajar_marcha"), std::string("l2"), "case-insensitive");
++            std::map<std::string, std::string> variables;
++            for (const ps2x::EnvironmentSetting &setting : ps2x::optionsEnvironment(file, environmentOf({})))
++                variables[setting.variable] = setting.value;
++            t.Equals(variables["PS2X_BOTON_ACELERAR"], std::string("cruz"), "boton_acelerar -> PS2X_BOTON_ACELERAR");
++            t.Equals(variables["PS2X_BOTON_FRENAR"], std::string("cuadrado"), "-> PS2X_BOTON_FRENAR");
++            t.Equals(variables["PS2X_BOTON_SUBIR_MARCHA"], std::string("r2"), "-> PS2X_BOTON_SUBIR_MARCHA");
++            t.Equals(variables["PS2X_BOTON_BAJAR_MARCHA"], std::string("l2"), "-> PS2X_BOTON_BAJAR_MARCHA");
++            t.Equals(variables["PS2X_BOTON_MIRAR_ATRAS"], std::string("circulo"), "-> PS2X_BOTON_MIRAR_ATRAS");
++            t.Equals(variables["PS2X_BOTON_CAMARA"], std::string("l1"), "-> PS2X_BOTON_CAMARA");
++
++            for (const char *line : {"boton_acelerar = l3\n", "boton_camara = r3\n", "boton_mirar_atras = 1\n"})
++            {
++                const ps2x::OptionsFile bad = ps2x::parseOptions(line);
++                t.Equals(bad.warnings.size(), size_t{1u}, std::string("a button off the list warns: ") + line);
++                t.IsTrue(!bad.warnings.empty() && contains(bad.warnings[0], "valor no valido"), "saying so");
++                for (const auto &[key, value] : kF105DrivingDefaults)
++                    t.Equals(bad.values.at(key), std::string(value), std::string("and takes the default: ") + key);
++            }
++
++            ps2x::OptionsMenuModel model = ps2x::makeOptionsMenuModel("", false, {}, environmentOf({}));
++            float value = -99.0f;
++            t.IsTrue(ps2x::menuOptionNumber(model, "boton_acelerar", value), "a number for the game's row");
++            t.Equals(value, 0.0f, "cross: the first choice");
++            t.IsTrue(ps2x::menuOptionNumber(model, "boton_subir_marcha", value), "gear up");
++            t.Equals(value, 4.0f, "R1: the fifth choice");
++            t.IsTrue(ps2x::menuOptionNumber(model, "boton_camara", value), "camera");
++            t.Equals(value, 7.0f, "triangle: the last choice");
++            t.IsFalse(ps2x::setMenuOptionNumber(model, "boton_mirar_atras", 8.0f), "past triangle");
++            t.IsFalse(ps2x::setMenuOptionNumber(model, "boton_mirar_atras", -1.0f), "before cross");
++            t.IsFalse(ps2x::setMenuOption(model, "boton_mirar_atras", "l3"), "L3 is not on the list");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "boton_mirar_atras", 2.0f), "circle (free) for looking back");
++            t.Equals(model.current.at("boton_mirar_atras"), std::string("circulo"), "is circulo");
++            const std::string saved = ps2x::rewriteOptionsText("", ps2x::menuValuesToSave(model), false);
++            t.Equals(fileValue(saved, "boton_mirar_atras"), std::string("circulo"), "X writes it");
++            t.Equals(fileValue(saved, "boton_acelerar"), std::string("cruz"), "the other actions keep their buttons");
++
++            const Environment environment = {{"PS2X_BOTON_CAMARA", "circulo"}};
++            const ps2x::OptionsMenuModel forced = ps2x::makeOptionsMenuModel(
++                "boton_camara = l2\n", false, ps2x::optionsForcedByEnvironment(environmentOf(environment)),
++                environmentOf(environment));
++            t.Equals(forced.current.at("boton_camara"), std::string("circulo"), "the variable wins over the file");
++
++            // The other extras stay out.
++            for (const char *key : kExtraKeys)
++            {
++                t.IsTrue(ps2x::parseOptions("").values.count(key) == 0u, std::string("still no ") + key);
++                t.IsTrue(ps2x::pcExtraOption(key), std::string("still an extra: ") + key);
++            }
++        });
++
++        // F1 05 controles-pc T2 (S2): the swaps and the repair of a file with two actions on one button, as in F1 06's
++        // patch 0219, with the six actions.
++        runWithoutExtras(tc, "F1 05: a driving button another action holds swaps them; a duplicate file goes back to F1 05's",
++                         [](TestCase &t)
++        {
++            ps2x::OptionsMenuModel model = ps2x::makeOptionsMenuModel("", false, {}, environmentOf({}));
++            t.IsTrue(ps2x::setMenuOption(model, "boton_acelerar", "r1"), "R1 for accelerating");
++            t.Equals(model.current.at("boton_acelerar"), std::string("r1"), "accelerate is R1");
++            t.Equals(model.current.at("boton_subir_marcha"), std::string("cruz"), "gear up takes cross");
++            t.Equals(model.current.at("boton_camara"), std::string("triangulo"), "the camera does not change");
++            t.IsTrue(ps2x::setMenuOption(model, "boton_frenar", "triangulo"), "triangle for braking");
++            t.Equals(model.current.at("boton_camara"), std::string("cuadrado"), "the camera takes square");
++            std::set<std::string> buttons;
++            for (const std::string &key : ps2x::gameOptionsPageKeys(6))
++                if (key.rfind("boton_", 0) == 0)
++                    buttons.insert(model.current.at(key));
++            t.Equals(buttons.size(), size_t{6u}, "never two actions on one button");
++            ps2x::resetMenuOptionsToDefaults(model, ps2x::gameOptionsPageKeys(6));
++            for (const auto &[key, value] : kF105DrivingDefaults)
++                t.Equals(model.current.at(key), std::string(value), std::string("DEFAULT VALUES: ") + key);
++
++            const Environment environment = {{"PS2X_BOTON_FRENAR", "cuadrado"}};
++            ps2x::OptionsMenuModel forced = ps2x::makeOptionsMenuModel(
++                "", false, ps2x::optionsForcedByEnvironment(environmentOf(environment)), environmentOf(environment));
++            t.IsFalse(ps2x::setMenuOption(forced, "boton_acelerar", "cuadrado"), "a forced action keeps its button");
++            t.Equals(forced.current.at("boton_acelerar"), std::string("cruz"), "and the other one keeps its own");
++
++            const std::vector<std::pair<const char *, size_t>> files = {
++                {"boton_mirar_atras = cruz\n", 1u},
++                {"boton_camara = r1\nfov = 10\n", 1u},
++                {"boton_acelerar = 7\nboton_frenar = cruz\n", 2u}}; // a bad value takes cross, which brake has
++            for (const auto &[text, warnings] : files)
++            {
++                const ps2x::OptionsFile file = ps2x::parseOptions(text);
++                t.Equals(file.warnings.size(), warnings, std::string("it warns: ") + text);
++                t.IsTrue(!file.warnings.empty() && contains(file.warnings.back(), "mismo boton"), "saying why");
++                for (const auto &[key, value] : kF105DrivingDefaults)
++                    t.Equals(file.values.at(key), std::string(value), std::string("back to F1 05's: ") + key);
++            }
++            t.Equals(ps2x::parseOptions("boton_camara = r1\nfov = 10\n").values.at("fov"), std::string("10"),
++                     "the other options keep their values");
++        });
++
++        // F1 05 controles-pc T2 (S3): the sticks' dead zone, automatica (controls.ini's zona_muerta) or 0-30 %.
++        tc.Run("the zona_muerta option: automatica by default, 0 to 30 % in steps of 5, its variable and number",
++               [](TestCase &t)
++        {
++            t.IsFalse(ps2x::pcExtraOption("zona_muerta"), "a platform option");
++            t.Equals(ps2x::parseOptions("").values.at("zona_muerta"), std::string("automatica"), "automatica by default");
++            t.Equals(fileValue("", "zona_muerta", true), std::string("automatica"), "also in development");
++            t.IsTrue(contains(ps2x::defaultOptionsText(false), "\nzona_muerta = automatica\n"), "the template has it");
++            for (const char *value : {"automatica", "0", "5", "10", "15", "20", "25", "30"})
++            {
++                const ps2x::OptionsFile file = ps2x::parseOptions(std::string("zona_muerta = ") + value + "\n");
++                t.IsTrue(file.warnings.empty(), std::string("valid: ") + value);
++                t.Equals(file.values.at("zona_muerta"), std::string(value), std::string("kept: ") + value);
++                std::string variable = "<none>";
++                for (const ps2x::EnvironmentSetting &setting : ps2x::optionsEnvironment(file, environmentOf({})))
++                    if (setting.variable == "PS2X_ZONA_MUERTA")
++                        variable = setting.value;
++                t.Equals(variable, std::string(value), std::string("zona_muerta -> PS2X_ZONA_MUERTA: ") + value);
++            }
++            t.Equals(ps2x::parseOptions("zona_muerta = AUTOMATICA\n").values.at("zona_muerta"), std::string("automatica"),
++                     "case-insensitive");
++            for (const char *value : {"12", "35", "-5", "abc", "10%", "0.15", ""})
++            {
++                const ps2x::OptionsFile bad =
++                    ps2x::parseOptions(std::string("volumen = 40\nzona_muerta = ") + value + "\n");
++                t.Equals(bad.warnings.size(), size_t{1u}, std::string("invalid warns: '") + value + "'");
++                t.IsTrue(!bad.warnings.empty() && contains(bad.warnings[0], "valor no valido") &&
++                             contains(bad.warnings[0], "zona_muerta; se usa automatica"),
++                         std::string("like the others: ") + (bad.warnings.empty() ? "" : bad.warnings[0]));
++                t.Equals(bad.values.at("zona_muerta"), std::string("automatica"), "and falls back to automatica");
++                t.Equals(bad.values.at("volumen"), std::string("40"), "the other options keep their values");
++            }
++
++            ps2x::OptionsMenuModel model = ps2x::makeOptionsMenuModel("", false, {}, environmentOf({}));
++            float value = -99.0f;
++            t.IsTrue(ps2x::menuOptionNumber(model, "zona_muerta", value), "a number for the game's row");
++            t.Equals(value, 0.0f, "automatica: the first choice");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "zona_muerta", 7.0f), "the last choice");
++            t.Equals(model.current.at("zona_muerta"), std::string("30"), "is 30 %");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "zona_muerta", 1.0f), "the second choice");
++            t.Equals(model.current.at("zona_muerta"), std::string("0"), "is 0 %");
++            t.IsFalse(ps2x::setMenuOptionNumber(model, "zona_muerta", 8.0f), "past 30 %");
++            t.IsFalse(ps2x::setMenuOption(model, "zona_muerta", "12"), "not between the steps");
++            t.Equals(model.current.at("zona_muerta"), std::string("0"), "refused values change nothing");
++            const std::string saved = ps2x::rewriteOptionsText("", ps2x::menuValuesToSave(model), false);
++            t.Equals(fileValue(saved, "zona_muerta"), std::string("0"), "X writes it");
++            ps2x::resetMenuOptionsToDefaults(model, ps2x::gameOptionsPageKeys(6));
++            t.Equals(model.current.at("zona_muerta"), std::string("automatica"), "DEFAULT VALUES: automatica");
++
++            const Environment environment = {{"PS2X_ZONA_MUERTA", "20"}};
++            const ps2x::OptionsMenuModel forced = ps2x::makeOptionsMenuModel(
++                "zona_muerta = 5\n", false, ps2x::optionsForcedByEnvironment(environmentOf(environment)),
++                environmentOf(environment));
++            t.Equals(forced.current.at("zona_muerta"), std::string("20"), "the variable wins over the file");
++        });
++
+         // Lejania T4: the cars' level of detail (detalle_coches = 1, as on the PS2, or 0, the port's old reduced one),
+         // on in development too. Lejania T5: 2 (high, each level twice as far) and 3 (maximum, every piece at level 0).
+         runWithExtras(tc, "the detalle_coches option has its default, variable, checks and number", [](TestCase &t)
+diff --git a/ps2xTest/src/ps2_user_paths_tests.cpp b/ps2xTest/src/ps2_user_paths_tests.cpp
+index 2fd7ac5..05d6807 100644
+--- a/ps2xTest/src/ps2_user_paths_tests.cpp
++++ b/ps2xTest/src/ps2_user_paths_tests.cpp
+@@ -813,9 +813,10 @@ void register_ps2_user_paths_tests()
+             }
+             // Fase 4 (odd/tasks/sin-extras.md T1): without F1 06's PC extras their rows are left out (eighteen: F1 05
+             // keeps fov, odd/tasks/opciones-pc.md T10).
+-            t.Equals(ps2x::optionSpecs().size(), ps2x::identity::kPcExtras ? size_t{34} : size_t{16},
+-                     "thirty-four options with the PC extras (fase 5: fifteen more; lejania: two; vigilante: one; "
+-                     "controles: five), sixteen without them (F1 05 T10: fov stays)");
++            t.Equals(ps2x::optionSpecs().size(), ps2x::identity::kPcExtras ? size_t{36} : size_t{23},
++                     "thirty-six options with the PC extras (fase 5: fifteen more; lejania: two; vigilante: one; "
++                     "controles: five; F1 05 controles-pc T2: the camera and zona_muerta), twenty-three without them "
++                     "(F1 05 T10: fov stays; controles-pc T2: the six driving buttons and zona_muerta)");
+ 
+             const std::string development = ps2x::defaultOptionsText(true);
+             const ps2x::OptionsFile parsedDevelopment = ps2x::parseOptions(development, "opciones.ini", true);

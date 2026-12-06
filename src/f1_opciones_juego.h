@@ -188,9 +188,9 @@ if Menu and Menu.onActivate and Menu.onDeactivate and Menu.revertValues and Menu
   local S = {objetos = M.mMenuObjects, ayuda = M.mHelpText, titulo = M.mMenuTitle, botones = M.mButtonAdjustFunc,
     pausa = M.onCustomRender ~= nil, fila = 1}
   local cuerpos = {[1] = "=ps2x:graficos-pc", [2] = "=ps2x:ajustes-pc", [3] = "=ps2x:pantalla-pc",
-    [5] = "=ps2x:opciones-pc"}
+    [5] = "=ps2x:opciones-pc", [6] = "=ps2x:controles-pc"}
   local titulos = {[1] = {"GR\195\129FICOS PC", "PC GRAPHICS"}, [2] = {"AJUSTES PC", "PC SETTINGS"},
-    [3] = {"PANTALLA PC", "PC DISPLAY"}, [5] = {"OPCIONES PC", "PC OPTIONS"}}
+    [3] = {"PANTALLA PC", "PC DISPLAY"}, [5] = {"OPCIONES PC", "PC OPTIONS"}, [6] = {"CONTROLES PC", "PC CONTROLS"}}
   local A = {G = G, pausa = S.pausa}
   A.T = function(es, en)
     if game and game.language and game.language() == game.spanish then return es end
@@ -426,6 +426,8 @@ if Menu and Menu.onActivate and Menu.onDeactivate and Menu.revertValues and Menu
       end
       return
     end
+    local f = S.filas[M.mCurrentMenuItem]
+    if f and f[1].ps2xCapturar then return f[1].ps2xCapturar() end
     G("ps2x:guardar")
     sfx.play(sfx.accept)
     abrir(5, S.fila)
@@ -486,6 +488,9 @@ return function(lista, A)
   A.entrada(lista, 2, T("AJUSTES PC", "PC SETTINGS"),
     T("Volumen, latencia del sonido, sonido mono, vibraci\195\179n y campo de visi\195\179n.",
       "Volume, audio latency, mono sound, vibration and field of view."))
+  A.entrada(lista, 6, T("CONTROLES PC", "PC CONTROLS"),
+    T("Los botones de conducci\195\179n (pulsando el bot\195\179n o con las flechas) y la zona muerta del stick.",
+      "The driving buttons (pressing the button or with the arrows) and the stick dead zone."))
 end
 )lua";
 
@@ -571,12 +576,97 @@ return function(lista, A)
 end
 )lua";
 
+    // controles-pc T5 (S2-S4; F1 06's kPaginaControlesPc, logs/f106-ref/pagina-controles-lua-7250-7360.cpp): the button
+    // of each driving action (boton_*, settings.ini; the row's number is the button, 0 X ... 7 triangle, the order of
+    // the runtime's choices and of f1_controles.h) and the sticks' dead zone (zona_muerta: automatica, 0, 5 ... 30, the
+    // runtime's choice index). The game's font has no button symbols: the buttons go as text.
+    // - X on an action (kExtensionPantalla's onSelect calls ps2xCapturar) makes it wait: it shows "PULSA UN BOTON..."
+    //   (its first value, -1, only while waiting: mValueCount = 1, no arrows) and the runtime (f1_overrides.cpp,
+    //   scePadRead) gives the action the button pressed with F1 06's rule (the one that had it goes back to its game
+    //   button or to the first free one), or leaves it with START or after 5 s; meanwhile the menu does not see the
+    //   pad. The row looks at how it goes each time it is drawn (the toggle calls setGetFunction when drawn).
+    // - Left/right go through the 8 buttons (the -1 is skipped) with the same rule (the bridge's boton_* with a value)
+    //   and rebuild the page, so a displaced action's row shows its new button.
+    // - No row reverts alone (revert empty: with the rule, one by one they would not come back); TRIANGLE discards the
+    //   whole page (ps2x:recordar when opened, ps2x:descartar). ACCEPT (the last row; X on DEAD ZONE or DEFAULT VALUES
+    //   too) saves (ps2x:guardar) and goes back to the list, like X on the other pages.
+    // - DEFAULT VALUES only in the main menu (S4: in the pause the space is tight). Rows 30 px apart: 9 in the main menu,
+    //   8 in the pause (the pause dialog of PC GRAPHICS with 7 rows leaves room for 3 more above the help bar,
+    //   logs/fps-r3/captura-250s.png).
+    constexpr const char *kPaginaControlesPc = R"lua(
+return function(lista, A)
+  local T, G = A.T, A.G
+  local botones = {{"X", 0}, {T("CUADRADO", "SQUARE"), 1}, {T("C\195\141RCULO", "CIRCLE"), 2}, {"L1", 3}, {"R1", 4},
+    {"L2", 5}, {"R2", 6}, {T("TRI\195\129NGULO", "TRIANGLE"), 7}}
+  local cambio = T(" X y el bot\195\179n nuevo; START cancela. Si otra acci\195\179n lo ten\195\173a, pasa al suyo o a uno libre.",
+    " X, then the new button; START cancels. If another action had it, it takes its own or a free one.")
+  local valores = {{T("PULSA UN BOT\195\147N...", "PRESS A BUTTON..."), -1}}
+  for k = 1, 8 do valores[k + 1] = botones[k] end
+  local acciones = 0
+  local function control(clave, nombre, ayuda)
+    local accion = acciones
+    acciones = acciones + 1
+    A.fila(lista, clave, nombre, valores, ayuda .. cambio)
+    local item = lista[table.getn(lista)][1]
+    local poner = item.setGetFunction
+    item.setGetFunction = function(v)
+      if v == nil and item.ps2xEsperando then
+        local c = G("ps2x:captura")
+        if c == 1 then return -1 end
+        item.ps2xEsperando = nil
+        item.mValueCount = table.getn(item.mValues)
+        if c == 2 then sfx.play(sfx.accept) else sfx.play(sfx.cancel) end
+      end
+      if v == -1 then
+        -- The arrows reach the -1 from X going left or from TRIANGLE going right: skipped.
+        if poner() == botones[1][2] then v = botones[8][2] else v = botones[1][2] end
+      end
+      local r = poner(v)
+      if v ~= nil then A.rehacer() end
+      return r
+    end
+    item.revert = function() end
+    item.ps2xCapturar = function()
+      if item.ps2xEsperando or not item.mValues or G("ps2x:capturar", accion) ~= 1 then return end
+      item.ps2xEsperando = true
+      item.mValueCount = 1
+      sfx.play(sfx.accept)
+    end
+  end
+  control("boton_acelerar", T("ACELERAR", "ACCELERATE"),
+    T("El bot\195\179n que acelera al conducir.", "The button that accelerates when driving."))
+  control("boton_frenar", T("FRENAR", "BRAKE"),
+    T("El bot\195\179n que frena (y da marcha atr\195\161s con el coche parado).",
+      "The button that brakes (and reverses with the car stopped)."))
+  control("boton_subir_marcha", T("SUBIR MARCHA", "GEAR UP"),
+    T("El bot\195\179n que sube de marcha.", "The button that shifts up a gear."))
+  control("boton_bajar_marcha", T("BAJAR MARCHA", "GEAR DOWN"),
+    T("El bot\195\179n que baja de marcha.", "The button that shifts down a gear."))
+  control("boton_mirar_atras", T("MIRAR ATR\195\129S", "LOOK BACK"),
+    T("El bot\195\179n que mira hacia atr\195\161s mientras se mantiene.", "The button that looks back while held."))
+  control("boton_camara", T("CAMBIAR VISTA", "CHANGE VIEW"),
+    T("El bot\195\179n que cambia la c\195\161mara.", "The button that changes the camera."))
+  A.fila(lista, "zona_muerta", T("ZONA MUERTA", "DEAD ZONE"),
+    {{T("AUTOM\195\129TICA", "AUTOMATIC"), 0}, {"0 %", 1}, {"5 %", 2}, {"10 %", 3}, {"15 %", 4}, {"20 %", 5}, {"25 %", 6}, {"30 %", 7}},
+    T("La parte del recorrido de los sticks que no cuenta. Autom\195\161tica: la de controls.ini. Se nota al momento.",
+      "How much of the sticks' travel does not count. Automatic: the one in controls.ini. It applies at once."))
+  if not A.pausa then
+    A.defecto(lista, T("Izquierda o derecha: los botones del juego (X, CUADRADO, R1, L1, R2 y TRI\195\129NGULO) y la zona muerta autom\195\161tica. ACEPTAR los guarda.",
+      "Left or right: the game's buttons (X, SQUARE, R1, L1, R2 and TRIANGLE) and the automatic dead zone. ACCEPT saves them."))
+  end
+  A.entrada(lista, nil, T("ACEPTAR", "ACCEPT"),
+    T("X: guarda estos controles y vuelve. TRI\195\129NGULO: vuelve sin guardar, con los de antes.",
+      "X: saves these controls and goes back. TRIANGLE: goes back without saving, with the previous ones."))
+end
+)lua";
+
     // The pages' bodies by the name kExtensionPantalla asks for (loadstring("", "=ps2x:<name>")).
     inline constexpr Extension kPaginas[] = {
         {"opciones-pc", kPaginaOpcionesPc},
         {"graficos-pc", kPaginaGraficosPc},
         {"ajustes-pc", kPaginaAjustesPc},
         {"pantalla-pc", kPaginaPantallaPc},
+        {"controles-pc", kPaginaControlesPc},
     };
 
     // The body of a page by its key (claveTrozo of the =ps2x: name), or nullptr.
@@ -590,7 +680,8 @@ end
 
     // The runtime options of each PC page (ps2x:pagina), for ps2x:recordar, ps2x:descartar and ps2x:por_defecto: the
     // rows of kPaginas. F1 05's own list (the runtime's ps2x::gameOptionsPageKeys is F1 06's pages, with the volume
-    // on PC GRAPHICS). 0 (the game's rows), 5 (the list) and any other page: none.
+    // on PC GRAPHICS). 6 (PC CONTROLS) is the runtime's controls page (ps2x::gameOptionsPageKeys(6), patch 0248). 0 (the
+    // game's rows), 5 (the list) and any other page: none.
     inline const std::vector<std::string> &clavesPagina(int pagina)
     {
         static const std::vector<std::string> ninguna;
@@ -599,6 +690,9 @@ end
         static const std::vector<std::string> ajustes = {"volumen", "latencia_audio", "audio_mono", "vibracion",
                                                          "fov"};
         static const std::vector<std::string> pantalla = {"aspecto", "tamano_ventana", "gs"};
+        static const std::vector<std::string> controles = {"boton_acelerar",     "boton_frenar",      "boton_subir_marcha",
+                                                           "boton_bajar_marcha", "boton_mirar_atras", "boton_camara",
+                                                           "zona_muerta"};
         switch (pagina)
         {
         case 1:
@@ -607,6 +701,8 @@ end
             return ajustes;
         case 3:
             return pantalla;
+        case 6:
+            return controles;
         default:
             return ninguna;
         }

@@ -1,0 +1,319 @@
+diff --git a/ps2xTest/CMakeLists.txt b/ps2xTest/CMakeLists.txt
+index ddf3f1f..34b9dd2 100644
+--- a/ps2xTest/CMakeLists.txt
++++ b/ps2xTest/CMakeLists.txt
+@@ -59,6 +59,7 @@ add_library(ps2_test_lib STATIC
+     src/ps2_f1_letra_tests.cpp
+     src/ps2_f1_volcado_tests.cpp
+     src/ps2_f1_campo_vision_tests.cpp
++    src/ps2_f1_fisica_volcado_tests.cpp
+ )
+ 
+ target_include_directories(ps2_test_lib PRIVATE
+diff --git a/ps2xTest/src/main.cpp b/ps2xTest/src/main.cpp
+index 502d6e0..2c3fd80 100644
+--- a/ps2xTest/src/main.cpp
++++ b/ps2xTest/src/main.cpp
+@@ -40,6 +40,7 @@ void register_ps2_f1_opciones_juego_tests();
+ void register_ps2_f1_letra_tests();
+ void register_ps2_f1_volcado_tests();
+ void register_ps2_f1_campo_vision_tests();
++void register_ps2_f1_fisica_volcado_tests();
+ void reset_ps2_test_function_table();
+ 
+ int main()
+@@ -84,6 +85,7 @@ int main()
+     register_ps2_f1_letra_tests();
+     register_ps2_f1_volcado_tests();
+     register_ps2_f1_campo_vision_tests();
++    register_ps2_f1_fisica_volcado_tests();
+     int res = MiniTest::Run();
+     std::cout.flush();
+     std::cerr.flush();
+diff --git a/ps2xTest/src/ps2_f1_fisica_volcado_tests.cpp b/ps2xTest/src/ps2_f1_fisica_volcado_tests.cpp
+new file mode 100644
+index 0000000..417a345
+--- /dev/null
++++ b/ps2xTest/src/ps2_f1_fisica_volcado_tests.cpp
+@@ -0,0 +1,281 @@
++#include "MiniTest.h"
++#include "../../../../src/f1_fisica_volcado.h" // F1 05's src/, the header its f1_overrides.cpp uses
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++// F1_FISICA_VOLCAR=<dir> (a diagnostic, off by default; F1 06's odd/tasks/manejo-f105.md L31 U1): the player car's
++// physics calls recorded for a number of substeps (F1_FISICA_PASOS, default 600) from F1_FISICA_DESDE seconds: entry
++// and exit of 0x3ACEA8 (the integrator without DMA), 0x399240 (one substep of every car), 0x172668 (the steering
++// model) and 0x173268 (the per-frame update), each a fixed 0xF00-byte record (header, the input packet, the
++// scratchpad 0x70003000..0x700030FF and the 0xDB0-byte car), and one RAM dump in the middle.
++namespace
++{
++    using namespace f1::fisica;
++
++    uint32_t u32(const std::vector<uint8_t> &b, size_t o)
++    {
++        uint32_t v = 0u;
++        std::memcpy(&v, b.data() + o, 4u);
++        return v;
++    }
++
++    uint16_t u16(const std::vector<uint8_t> &b, size_t o)
++    {
++        uint16_t v = 0u;
++        std::memcpy(&v, b.data() + o, 2u);
++        return v;
++    }
++}
++
++void register_ps2_f1_fisica_volcado_tests()
++{
++    MiniTest::Case("F1FisicaVolcado", [](TestCase &tc)
++    {
++        tc.Run("the hooked functions, their generated ranges and the sizes", [](TestCase &t)
++        {
++            t.Equals(kFunciones[kIntegrador].inicio, 0x003ACEA8u, "the integrator without DMA");
++            t.Equals(kFunciones[kIntegrador].fin, 0x003AF7C0u, "its end (sub_003ACEA8)");
++            t.Equals(kFunciones[kPasoCoches].inicio, 0x00399240u, "one substep of all the cars");
++            t.Equals(kFunciones[kPasoCoches].fin, 0x0039BC68u, "its end");
++            t.Equals(kFunciones[kDireccion].inicio, 0x00172668u, "the steering model");
++            t.Equals(kFunciones[kDireccion].fin, 0x00172CE8u, "its end");
++            t.Equals(kFunciones[kPorCuadro].inicio, 0x00173268u, "the per-frame car update");
++            t.Equals(kFunciones[kPorCuadro].fin, 0x001737D0u, "its end");
++            t.Equals(kTamRegistro, 0xF00u, "one record");
++            t.Equals(kCabecera + kPaqueteBytes + kSprBytes + kTamCoche, kTamRegistro, "header, packet, SPR, car");
++            t.Equals(kTamCoche, 0xDB0u, "the car object");
++        });
++
++        tc.Run("F1_FISICA_PASOS and F1_FISICA_DESDE: defaults, limits and junk", [](TestCase &t)
++        {
++            t.Equals(pasos(nullptr), 600u, "unset: 600");
++            t.Equals(pasos(""), 600u, "empty: 600");
++            t.Equals(pasos("1200"), 1200u, "a number");
++            t.Equals(pasos("1"), 1u, "the minimum");
++            t.Equals(pasos("100000"), 100000u, "the maximum");
++            t.Equals(pasos("100001"), 600u, "too many: the default");
++            t.Equals(pasos("0"), 600u, "zero: the default");
++            t.Equals(pasos("-5"), 600u, "negative: the default");
++            t.Equals(pasos("12x"), 600u, "junk after it: the default");
++            t.Equals(desde(nullptr), 0.0, "unset: from the start");
++            t.Equals(desde("201.5"), 201.5, "seconds since the program started");
++            t.Equals(desde("-3"), 0.0, "negative: 0");
++            t.Equals(desde("abc"), 0.0, "junk: 0");
++        });
++
++        tc.Run("guest reads: RAM through its segments, the scratchpad, and zeros outside", [](TestCase &t)
++        {
++            std::vector<uint8_t> ram(kRamJuego, 0u), spr(kSprTam, 0u);
++            for (uint32_t i = 0; i < 16u; ++i)
++            {
++                ram[0x1000u + i] = static_cast<uint8_t>(0xA0u + i);
++                spr[0x3000u + i] = static_cast<uint8_t>(0x50u + i);
++            }
++            std::array<uint8_t, 16> out{};
++            t.IsTrue(copiarGuest(ram.data(), spr.data(), 0x00001000u, 16u, out.data()), "kuseg");
++            t.Equals(out[0], static_cast<uint8_t>(0xA0u), "first byte");
++            t.Equals(out[15], static_cast<uint8_t>(0xAFu), "last byte");
++            out.fill(0u);
++            t.IsTrue(copiarGuest(ram.data(), spr.data(), 0x20001004u, 4u, out.data()), "uncached segment");
++            t.Equals(out[0], static_cast<uint8_t>(0xA4u), "the same RAM");
++            t.IsTrue(copiarGuest(ram.data(), spr.data(), 0x80001000u, 1u, out.data()), "kseg0");
++            t.IsTrue(copiarGuest(ram.data(), spr.data(), 0x70003000u, 16u, out.data()), "the scratchpad");
++            t.Equals(out[0], static_cast<uint8_t>(0x50u), "SPR first byte");
++            t.Equals(out[15], static_cast<uint8_t>(0x5Fu), "SPR last byte");
++            out.fill(0xEEu);
++            t.IsFalse(copiarGuest(ram.data(), spr.data(), 0x01FFFFF8u, 16u, out.data()), "past the 32 MB");
++            t.Equals(out[0], static_cast<uint8_t>(0u), "zeros");
++            t.Equals(out[15], static_cast<uint8_t>(0u), "all of it");
++            out.fill(0xEEu);
++            t.IsFalse(copiarGuest(ram.data(), spr.data(), 0x70003FF8u, 16u, out.data()), "past the scratchpad");
++            t.Equals(out[0], static_cast<uint8_t>(0u), "zeros too");
++            t.IsFalse(copiarGuest(ram.data(), spr.data(), 0xFFFFFFFFu, 16u, out.data()), "a1 = -1 is not a packet");
++            t.IsFalse(copiarGuest(ram.data(), nullptr, 0x70003000u, 4u, out.data()), "no scratchpad pointer");
++            t.Equals(leer32(ram.data(), spr.data(), 0x00001000u), 0xA3A2A1A0u, "little endian word");
++            t.Equals(leer32(ram.data(), spr.data(), 0x02000000u), 0u, "outside: 0");
++        });
++
++        tc.Run("the player's car: the driver index and the AI bit of *(*0x498C0C + 0x27F8)", [](TestCase &t)
++        {
++            t.IsTrue(indiceConductor(0x00600000u, 0x00600000u) == std::optional<uint32_t>(0u), "the first driver");
++            t.IsTrue(indiceConductor(0x00600000u + 19u * 0x328u, 0x00600000u) == std::optional<uint32_t>(19u),
++                     "the 20th");
++            t.IsFalse(indiceConductor(0x00600000u + 20u * 0x328u, 0x00600000u).has_value(), "past 20 (the game asserts)");
++            t.IsFalse(indiceConductor(0x00600010u, 0x00600000u).has_value(), "not on a driver boundary");
++            t.IsFalse(indiceConductor(0x005FFCD8u, 0x00600000u).has_value(), "before the array");
++            t.IsFalse(indiceConductor(0u, 0x00600000u).has_value(), "no driver");
++            t.IsTrue(esIA(0xFFFFEu, 1u), "bit set: computer driven");
++            t.IsFalse(esIA(0xFFFFEu, 0u), "bit clear: the human");
++            t.IsFalse(esIA(0x7FFFFu, 19u), "the last bit");
++        });
++
++        tc.Run("a record: the header fields at their offsets, then packet, SPR and car", [](TestCase &t)
++        {
++            Registro r;
++            r.funcion = kDireccion;
++            r.fase = kSalida;
++            r.secuencia = 7u;
++            r.llamada = 3u;
++            r.subpasos = 600u;
++            r.cuadros = 300u;
++            r.direccion = 0x00172668u;
++            r.ra = 0x00178CF8u;
++            r.a0 = 0x01234560u;
++            r.a1 = 0x01FFF000u;
++            r.sp = 0x01FFEF00u;
++            r.coche = 0x01234560u;
++            r.nSubpasos = 2u;
++            r.paso = 0x3CA3D70Au; // 0.02f
++            r.sinDma = 0u;
++            r.reanudaciones = 5u;
++            for (uint8_t i = 0; i < 16u; ++i)
++                r.paquete[i] = static_cast<uint8_t>(0x10u + i);
++            std::vector<uint8_t> spr(kSprBytes), coche(kTamCoche);
++            for (size_t i = 0; i < spr.size(); ++i)
++                spr[i] = static_cast<uint8_t>(i);
++            for (size_t i = 0; i < coche.size(); ++i)
++                coche[i] = static_cast<uint8_t>(i * 7u);
++            const std::vector<uint8_t> b = codificar(r, spr.data(), coche.data());
++            t.Equals(b.size(), static_cast<size_t>(kTamRegistro), "fixed size");
++            t.Equals(std::string(reinterpret_cast<const char *>(b.data()), 4u), std::string("F1FS"), "magic");
++            t.Equals(u16(b, 0x04), static_cast<uint16_t>(kVersion), "version");
++            t.Equals(b[0x06], static_cast<uint8_t>(kDireccion), "function");
++            t.Equals(b[0x07], static_cast<uint8_t>(kSalida), "phase");
++            t.Equals(u32(b, 0x08), 7u, "sequence");
++            t.Equals(u32(b, 0x0C), 3u, "call");
++            t.Equals(u32(b, 0x10), 600u, "substeps before");
++            t.Equals(u32(b, 0x14), 300u, "frames before");
++            t.Equals(u32(b, 0x18), 0x00172668u, "address");
++            t.Equals(u32(b, 0x1C), 0x00178CF8u, "ra");
++            t.Equals(u32(b, 0x20), 0x01234560u, "a0");
++            t.Equals(u32(b, 0x24), 0x01FFF000u, "a1");
++            t.Equals(u32(b, 0x28), 0x01FFEF00u, "sp");
++            t.Equals(u32(b, 0x2C), 0x01234560u, "player car");
++            t.Equals(u32(b, 0x30), 2u, "*0x49ABE8");
++            t.Equals(u32(b, 0x34), 0x3CA3D70Au, "*0x49ABEC bits");
++            t.Equals(u32(b, 0x38), 0u, "*0x48FACC");
++            t.Equals(u32(b, 0x3C), 5u, "resumed parts");
++            t.Equals(b[0x40], static_cast<uint8_t>(0x10u), "packet first byte");
++            t.Equals(b[0x4F], static_cast<uint8_t>(0x1Fu), "packet last byte");
++            t.Equals(b[0x50], static_cast<uint8_t>(0u), "SPR first byte");
++            t.Equals(b[0x50 + 0xFF], static_cast<uint8_t>(0xFFu), "SPR last byte");
++            t.Equals(b[0x150], static_cast<uint8_t>(0u), "car first byte");
++            t.Equals(b[0x150 + 0xDAF], static_cast<uint8_t>(0xDAFu * 7u), "car last byte");
++        });
++
++        tc.Run("the text line of a record and the RAM dump's name", [](TestCase &t)
++        {
++            Registro r;
++            r.funcion = kPasoCoches;
++            r.fase = kEntrada;
++            r.secuencia = 12u;
++            r.llamada = 6u;
++            r.subpasos = 4u;
++            r.cuadros = 2u;
++            r.direccion = 0x00399240u;
++            r.ra = 0x0039D2C0u;
++            r.a0 = 0x00A000F8u;
++            r.a1 = 1u;
++            r.sp = 0x01FFE000u;
++            r.nSubpasos = 2u;
++            r.paso = 0x3CA3D70Au;
++            r.paquete[0] = 0x7Fu;
++            t.Equals(lineaRegistro(r),
++                     std::string("12\tpaso\tentrada\t6\t4\t2\t0x0039D2C0\t0x00A000F8\t0x00000001\t0x01FFE000\t2\t0.02"
++                                 "\t0\t0\t7f000000000000000000000000000000\n"),
++                     "tab separated, hex addresses");
++            t.IsTrue(cabeceraLineas().rfind("# ", 0) == 0u, "the header is a comment");
++            t.Equals(nombreRam(300u), std::string("ram-subpaso-0300.bin"), "the RAM dump");
++            t.IsTrue(formato().find("3840") != std::string::npos, "FORMATO.txt gives the record size");
++            t.IsTrue(formato().find("F1FS") != std::string::npos, "and the magic");
++        });
++
++        tc.Run("the capture: it starts on the player's per-frame call after F1_FISICA_DESDE", [](TestCase &t)
++        {
++            Captura c;
++            c.pasos = 4u;
++            c.desde = 10.0;
++            t.IsFalse(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 20.0), "no player car yet");
++            c.coche = 0xC0u;
++            t.IsFalse(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 5.0), "too early");
++            t.IsFalse(c.entrar(kPasoCoches, 0xF8u, 1u, 0x39D2C0u, 0x200u, 20.0), "a substep does not start it");
++            t.IsFalse(c.entrar(kPorCuadro, 0xD0u, 0u, 0x19B4FCu, 0x100u, 20.0), "another car does not either");
++            t.IsTrue(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 20.0), "the player's frame starts it");
++            t.IsTrue(c.empezada, "started");
++            t.Equals(c.pendientes[kPorCuadro].cuadros, 0u, "the first frame has none before it");
++            t.Equals(c.cuadros, 1u, "one frame recorded");
++            t.IsFalse(c.entrar(kDireccion, 0xD0u, 0x200u, 0x178CF8u, 0x100u, 20.0), "only the player's steering");
++            t.IsFalse(c.salir(kPorCuadro, 0x19B4F8u, 0x100u), "not back at ra: no exit");
++            t.IsFalse(c.salir(kPorCuadro, 0x19B4FCu, 0x0F0u), "ra but another stack: no exit");
++            c.reanudar(kPorCuadro);
++            c.reanudar(kPorCuadro);
++            t.IsTrue(c.salir(kPorCuadro, 0x19B4FCu, 0x100u), "back at ra with its stack: the exit");
++            t.Equals(c.pendientes[kPorCuadro].reanudaciones, 2u, "two resumed parts counted");
++            t.IsFalse(c.pendientes[kPorCuadro].activa, "nothing pending");
++            t.IsFalse(c.salir(kPorCuadro, 0x19B4FCu, 0x100u), "only once");
++        });
++
++        tc.Run("the capture: substep indices, the RAM dump in the middle and the end after the last substep",
++               [](TestCase &t)
++        {
++            Captura c;
++            c.pasos = 4u;
++            c.coche = 0xC0u;
++            t.IsTrue(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 0.0), "frame 0");
++            t.IsTrue(c.salir(kPorCuadro, 0x19B4FCu, 0x100u), "its exit");
++            std::vector<uint32_t> indices, ram;
++            for (uint32_t i = 0; i < 4u; ++i)
++            {
++                t.IsTrue(c.entrar(kPasoCoches, 0xF8u, i == 0u ? 1u : 0u, 0x39D2C0u, 0x200u, 0.0), "a substep");
++                indices.push_back(c.pendientes[kPasoCoches].subpasos);
++                if (c.ramAhora())
++                    ram.push_back(i);
++                t.IsTrue(c.entrar(kIntegrador, 0xF8u, 0u, 0x39BC30u, 0x180u, 0.0), "its integrator");
++                t.Equals(c.pendientes[kIntegrador].subpasos, i + 1u, "inside substep i: i + 1 entered before it");
++                t.IsTrue(c.salir(kIntegrador, 0x39BC30u, 0x180u), "integrator exit");
++                t.IsFalse(c.acabada, "not finished before the substep's exit");
++                t.IsTrue(c.salir(kPasoCoches, 0x39D2C0u, 0x200u), "substep exit");
++            }
++            t.IsTrue(indices == std::vector<uint32_t>{0u, 1u, 2u, 3u}, "substeps 0..3");
++            t.IsTrue(ram == std::vector<uint32_t>{2u}, "the RAM dump once, at substep pasos / 2");
++            t.IsTrue(c.acabada, "finished after the 4th substep's exit");
++            t.IsTrue(c.cerrable(), "nothing pending: the files can close");
++            t.IsFalse(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 0.0), "nothing more is recorded");
++            t.IsFalse(c.entrar(kPasoCoches, 0xF8u, 0u, 0x39D2C0u, 0x200u, 0.0), "no fifth substep");
++            t.Equals(c.subpasos, 4u, "4 substeps");
++            t.Equals(c.llamadas, 9u, "1 frame + 4 substeps + 4 integrator calls");
++        });
++
++        tc.Run("the capture: a call still pending at the end closes before the files; a lost exit is counted",
++               [](TestCase &t)
++        {
++            Captura c;
++            c.pasos = 1u;
++            c.coche = 0xC0u;
++            t.IsTrue(c.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 0.0), "frame");
++            t.IsTrue(c.entrar(kPasoCoches, 0xF8u, 1u, 0x39D2C0u, 0x200u, 0.0), "substep 0");
++            t.IsTrue(c.salir(kPasoCoches, 0x39D2C0u, 0x200u), "its exit");
++            t.IsTrue(c.acabada, "finished");
++            t.IsFalse(c.cerrable(), "the frame call is still pending");
++            t.IsTrue(c.salir(kPorCuadro, 0x19B4FCu, 0x100u), "its exit is still recorded");
++            t.IsTrue(c.cerrable(), "now it can close");
++
++            Captura d;
++            d.pasos = 10u;
++            d.coche = 0xC0u;
++            t.IsTrue(d.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 0.0), "frame 0");
++            t.IsTrue(d.entrar(kPorCuadro, 0xC0u, 0u, 0x19B4FCu, 0x100u, 0.0), "frame 1 before frame 0 exited");
++            t.Equals(d.salidasPerdidas, 1u, "one exit never seen");
++            t.Equals(d.pendientes[kPorCuadro].cuadros, 1u, "the pending call is the new one");
++            t.IsFalse(d.entrar(kPorCuadro, 0xD0u, 0u, 0x19B4FCu, 0x100u, 0.0), "another car's frame is not recorded");
++            t.Equals(d.salidasPerdidas, 2u, "but the pending player call it follows was lost");
++            t.IsFalse(d.pendientes[kPorCuadro].activa, "and is dropped");
++            d.reanudar(kPorCuadro);
++            t.IsFalse(d.salir(kPorCuadro, 0x19B4FCu, 0x100u), "the other car's exit is not taken as the player's");
++        });
++    });
++}
