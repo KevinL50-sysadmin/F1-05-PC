@@ -306,26 +306,32 @@ namespace f1::controles
     //   estado       = *(u32*)(servidor + 0x2C): 6 session running (also its menus and notices), 5 pause, 7/8 leaving
     //   repeticion   = *(u32*)(servidor + 0x34): 1 replay (also replay pause)
     //   mascaraMaquina = *(u64*)(*(u32*)0x498C0C + 0x27F8): bit i (0-19) = driver i is the machine's
-    // Driving = server, state 6, no replay and some driver i < 20 human (bit at 0). A mask of 0 (no race loaded; never
-    // twenty humans) is not driving.
+    // Driving = server, state 6, no replay and at least one human driver in the session (humanos() below).
     constexpr uint64_t kPilotos = 0xFFFFFull; // bits 0-19
-    inline bool conduciendo(uint32_t estado, uint32_t repeticion, uint64_t mascaraMaquina, bool servidor)
-    {
-        const uint64_t pilotos = mascaraMaquina & kPilotos;
-        return servidor && estado == 6u && repeticion == 0u && pilotos != 0u && pilotos != kPilotos;
-    }
 
-    // The human drivers of the race: the bits 0-19 at 0 in the machine mask (above). Two humans = two players.
+    // The human drivers of the session (odd/tasks/version-1.2.1.md L4/L5): the bits 0-19 at 0 in the machine mask when
+    // they are 1 or 2 (one or two players); 1 when bits 0-19 are all 0, a single-car session (Time Trial, career test
+    // drive: the player's car 0 is the only car; measured with server, state 6 and mask 0 only while driving); 0
+    // otherwise (0xFFFFF all machine in race menus; 0x1, 19 zeros, in the single-car sessions' garage and menus).
     inline int humanos(uint64_t mascaraMaquina)
     {
-        int n = 0;
+        const uint64_t pilotos = mascaraMaquina & kPilotos;
+        if (pilotos == 0u)
+            return 1;
+        int z = 0;
         for (int i = 0; i < 20; ++i)
-            n += (mascaraMaquina & (1ull << i)) == 0u ? 1 : 0;
-        return n;
+            z += (pilotos & (1ull << i)) == 0u ? 1 : 0;
+        return z <= 2 ? z : 0;
     }
 
-    // The pad ports remapped while driving (controles-pc T4): port 0 (player 1) with a human in the race, port 1 too
-    // with two humans (two players), as F1 06 does for both of its players. Never other ports.
+    inline bool conduciendo(uint32_t estado, uint32_t repeticion, uint64_t mascaraMaquina, bool servidor)
+    {
+        return servidor && estado == 6u && repeticion == 0u && humanos(mascaraMaquina) >= 1;
+    }
+
+    // The pad ports remapped while driving (controles-pc T4): port 0 (player 1) with a human in the session, port 1 too
+    // with two humans (two players), as F1 06 does for both of its players. Never other ports. Uses the session count
+    // of humanos() (version-1.2.1 L5): a single-car session (mask 0) remaps only port 0.
     inline bool puertoReasigna(int puerto, uint64_t mascaraMaquina)
     {
         const int n = humanos(mascaraMaquina);

@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
+### Fixed
+
+- The buttons changed in PC CONTROLS now apply while you drive in the sessions with a single car on track (Time
+  Trial and the career test drive). Before, they did not count there while driving, and in their garage and menus the
+  button set to accelerate also accepted like Cross; now those menus keep the game's own buttons, as in the other
+  modes ([#9](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/9)).
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

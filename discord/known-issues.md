@@ -14,3 +14,6 @@ English only, no em or en dashes. Discord is updated by the release workflow.
 - The `.exe` is not code-signed (SmartScreen warning).
 - Changing the head in the player creation screen freezes the game; create the player without changing the
   head for now. (fixed-in: 1.0.2)
+- PC CONTROLS (1.2.0): changed buttons only work in Quick Race, and in Time Trial the accelerate button can
+  also accept in menus. Until the fix, keep the default buttons outside Quick Race, or set them in
+  `config\controls.ini` (that applies everywhere, menus included). (fixed-in: 1.2.1)
