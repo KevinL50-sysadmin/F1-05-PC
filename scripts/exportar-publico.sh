@@ -171,7 +171,7 @@ revisados=(
     docs/publico/img/tv-ferrari-mclaren-silverstone.jpg docs/publico/img/onboard-start-lights.jpg
     docs/publico/img/grid-silverstone.jpg docs/publico/img/main-menu.jpg
     docs/recomplauncher/developer-docs.md
-    scripts/ab/ab_resumen.py scripts/ab/correr-ab.ps1 scripts/capturar-ventana.ps1
+    scripts/ab/ab_resumen.py scripts/ab/correr-ab.ps1 scripts/ab/gif_hash_comparar.py scripts/capturar-ventana.ps1
     scripts/comprobar-recomplauncher.py scripts/elf_ps2.py scripts/empaquetar.ps1 scripts/exportar-publico.sh
     scripts/hacer-icono.ps1 scripts/hacer-parche.sh scripts/instalador/F1-05.iss scripts/iso_ps2.py
     scripts/medir-hilos.ps1 scripts/obtener-parallel-gs.ps1 scripts/paquete/recomplauncher.json

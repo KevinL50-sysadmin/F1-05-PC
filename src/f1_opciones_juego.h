@@ -480,8 +480,8 @@ end
 return function(lista, A)
   local T = A.T
   A.entrada(lista, 1, T("GR\195\129FICOS PC", "PC GRAPHICS"),
-    T("Filtro de imagen, supersampling, doble resoluci\195\179n, sincronizaci\195\179n vertical, contador de FPS y modo de pantalla.",
-      "Image filter, supersampling, double resolution, vertical sync, FPS counter and screen mode."))
+    T("Filtro de imagen, supersampling, doble resoluci\195\179n, sincronizaci\195\179n vertical, contador de FPS, modo de pantalla y procesador multin\195\186cleo.",
+      "Image filter, supersampling, double resolution, vertical sync, FPS counter, screen mode and multi-core processing."))
   A.entrada(lista, 3, T("PANTALLA PC", "PC DISPLAY"),
     T("Forma de la imagen, tama\195\177o de la ventana y dibujo de los gr\195\161ficos (al reiniciar).",
       "Picture shape, window size and graphics renderer (on restart)."))
@@ -494,9 +494,13 @@ return function(lista, A)
 end
 )lua";
 
+    // multinucleo T5 (F1 06's patch 0246): MULTI-CORE PROCESSING (multinucleo, PS2X_VIF1_ASINC), the last row. Off
+    // counts from the next race frame (the gate reads the row, f1_overrides.cpp); with no worker (the game started with
+    // it off: ps2x:multinucleo_hilo) ON says "(ON RESTART)", as PC DISPLAY's renderer. 7 rows and DEFAULT VALUES: 8,
+    // which fit in the pause too (kPaginaControlesPc).
     constexpr const char *kPaginaGraficosPc = R"lua(
 return function(lista, A)
-  local T = A.T
+  local T, G = A.T, A.G
   local onoff = {{"OFF", 0}, {"ON", 1}}
   A.fila(lista, "filtro", T("FILTRO DE IMAGEN", "IMAGE FILTER"),
     {{T("CERCANO", "NEAREST"), 0}, {T("BILINEAL", "BILINEAR"), 1}, {T("N\195\141TIDO", "SHARP"), 2}, {"FSR 1", 3}, {"CRT", 4}},
@@ -518,6 +522,13 @@ return function(lista, A)
     {{T("VENTANA", "WINDOWED"), 0}, {T("SIN BORDES", "BORDERLESS"), 1}, {T("COMPLETA", "FULL SCREEN"), 2}},
     T("Ventana, ventana sin bordes del tama\195\177o del monitor o pantalla completa. F11 la cambia jugando.",
       "A window, a borderless window the size of the monitor or full screen. F11 changes it while playing."))
+  local multi = onoff
+  if G("ps2x:multinucleo_hilo") ~= 1 then
+    multi = {{"OFF", 0}, {"ON" .. T(" (AL REINICIAR)", " (ON RESTART)"), 1}}
+  end
+  A.fila(lista, "multinucleo", T("PROCESADOR MULTIN\195\154CLEO", "MULTI-CORE PROCESSING"), multi,
+    T("Reparte la carrera entre m\195\161s n\195\186cleos: m\195\161s fluida en CPU lentas o de pocos n\195\186cleos. Encenderlo puede pedir reiniciar.",
+      "Spreads the race over more CPU cores: smoother on slow or few-core CPUs. Turning it on may need a restart."))
   A.defecto(lista, T("Izquierda o derecha: las filas de esta p\195\161gina vuelven a sus valores por defecto. X los guarda.",
     "Left or right: the rows of this page go back to their default values. X saves them."))
 end
@@ -686,7 +697,7 @@ end
     {
         static const std::vector<std::string> ninguna;
         static const std::vector<std::string> graficos = {"filtro", "supersampling", "alta_resolucion", "vsync",
-                                                          "mostrar_fps", "pantalla"};
+                                                          "mostrar_fps", "pantalla", "multinucleo"};
         static const std::vector<std::string> ajustes = {"volumen", "latencia_audio", "audio_mono", "vibracion",
                                                          "fov"};
         static const std::vector<std::string> pantalla = {"aspecto", "tamano_ventana", "gs"};

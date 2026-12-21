@@ -12,11 +12,19 @@ alargadas (> 1,3 veces la mediana: el proceso se paro) se descartan con sus pare
   Sirve aunque el juego este a 50 (tope del VBLANK).
 - imagenes/s: fotogramas del juego por segundo (cambios de DISPFB / 2): mas = mejor.
 Una A/A (F1_AB_MODO=999) tiene que dar ~0 % con el intervalo cruzando el 0.
+--puerta (multinucleo.md T4): solo las ventanas enteras dentro de un tramo con la puerta del trabajador abierta (de
+"[multinucleo] carrera: si t=..." a la siguiente "carrera: no", o al final del log); las dos vecinas de cada ventana B
+tienen que ser contiguas en el tiempo. Ademas da, por modo, la media +- error tipico (EE) de imagenes/s y mciclosFot, y
+el resumen de las lineas "[vif1:asinc] activo=1" (cada 10 s; su t es el de la ultima linea con t= anterior) dentro de
+esos tramos: ocupado (% del trabajador), esperaEE y trabajos/s, media +- EE.
 """
 import math
 import re
 import sys
 
+PUERTA = re.compile(r"\[multinucleo\] carrera: (si|no) t=([\d.]+)")
+ASINC = re.compile(r"\[vif1:asinc\] activo=1 trabajos/s=([\d.]+) ocupado=([\d.]+)% esperaEE=([\d.]+)%")
+TIEMPO = re.compile(r"^\[(?:f1-05:ab|ps2x:fotogramas)\] t=([\d.]+)")
 LINEA = re.compile(r"\[f1-05:ab\] t=([\d.]+) modo=(-?\d+) seg=([\d.]+) imagenes/s=([\d.]+) mciclos/s=([\d.]+) "
                    r"mciclosFot=([\d.]+)")
 # t de Student a dos colas, 95 %, por grados de libertad (>30: 1,96 aprox.)
@@ -45,9 +53,54 @@ def resumir(nombre, cocientes, mayor_es_mejor):
         print("    => sin diferencia dentro del IC")
 
 
+def media_ee(valores):
+    n = len(valores)
+    media = sum(valores) / n
+    if n < 2:
+        return media, float("nan")
+    return media, math.sqrt(sum((x - media) ** 2 for x in valores) / (n - 1) / n)
+
+
+def tramos_puerta(texto):
+    tramos, abierta = [], None
+    for m in PUERTA.finditer(texto):
+        t = float(m.group(2))
+        if m.group(1) == "si" and abierta is None:
+            abierta = t
+        elif m.group(1) == "no" and abierta is not None:
+            tramos.append((abierta, t))
+            abierta = None
+    if abierta is not None:
+        tramos.append((abierta, math.inf))
+    return tramos
+
+
+def resumen_asinc(texto, tramos):
+    t, filas = 0.0, []
+    for linea in texto.splitlines():
+        m = TIEMPO.match(linea)
+        if m:
+            t = float(m.group(1))
+            continue
+        m = ASINC.search(linea)
+        if m and any(a <= t <= b for a, b in tramos):
+            filas.append((float(m.group(1)), float(m.group(2)), float(m.group(3))))
+    if not filas:
+        print("[vif1:asinc] activo=1 con la puerta abierta: ninguna linea")
+        return
+    partes = []
+    for nombre, i in (("ocupado %", 1), ("esperaEE %", 2), ("trabajos/s", 0)):
+        media, ee = media_ee([f[i] for f in filas])
+        partes.append(f"{nombre} {media:.1f} +- {ee:.1f}")
+    print(f"[vif1:asinc] activo=1 con la puerta abierta: {len(filas)} lineas; " + ", ".join(partes))
+
+
 def main():
     args = sys.argv[1:]
     desde, hasta = 195.0, math.inf
+    puerta = "--puerta" in args
+    if puerta:
+        args.remove("--puerta")
     for nombre in ("--desde", "--hasta"):
         if nombre in args:
             i = args.index(nombre)
@@ -65,6 +118,10 @@ def main():
              for m in LINEA.finditer(texto)]
     # (t final, modo, segundos, imagenes/s, mciclosFot); la ventana empieza en t - seg.
     ventanas = [v for v in todas if v[0] - v[2] >= desde and v[0] <= hasta]
+    if puerta:
+        tramos = tramos_puerta(texto)
+        print("tramos con la puerta abierta: " + (", ".join(f"{a:.1f}-{b:.1f} s" for a, b in tramos) or "ninguno"))
+        ventanas = [v for v in ventanas if any(a <= v[0] - v[2] and v[0] <= b for a, b in tramos)]
     if len(ventanas) < 3:
         print(f"Pocas ventanas entre {desde} y {hasta} s ({len(ventanas)} de {len(todas)})")
         return 1
@@ -76,12 +133,20 @@ def main():
         lista = [v for v in ventanas if v[1] == modo]
         print(f"  modo {modo}: {len(lista)} ventanas, imagenes/s media {sum(v[3] for v in lista) / len(lista):.2f}, "
               f"mciclosFot media {sum(v[4] for v in lista) / len(lista):.3f}")
+        if puerta:
+            buenas = [v for j, v in enumerate(ventanas) if v[1] == modo and not larga[j]]
+            if buenas:
+                (mi, ei), (mc, ec) = media_ee([v[3] for v in buenas]), media_ee([v[4] for v in buenas])
+                print(f"    sin alargadas: n={len(buenas)} imagenes/s {mi:.2f} +- {ei:.2f} (EE), "
+                      f"mciclosFot {mc:.3f} +- {ec:.3f} (EE)")
     por_modo = {}
     for i, v in enumerate(ventanas):
         if v[1] == 0 or larga[i] or i == 0 or i + 1 >= len(ventanas):
             continue
         a, b = ventanas[i - 1], ventanas[i + 1]
         if a[1] != 0 or b[1] != 0 or larga[i - 1] or larga[i + 1]:
+            continue
+        if puerta and (abs((v[0] - v[2]) - a[0]) > 0.5 * nominal or abs((b[0] - b[2]) - v[0]) > 0.5 * nominal):
             continue
         ref_img, ref_cic = (a[3] + b[3]) / 2.0, (a[4] + b[4]) / 2.0
         if ref_img <= 0.0 or ref_cic <= 0.0 or v[3] <= 0.0 or v[4] <= 0.0:
@@ -94,6 +159,8 @@ def main():
             continue
         resumir("mciclosFot", [p[1] for p in pares], mayor_es_mejor=False)
         resumir("imagenes/s", [p[0] for p in pares], mayor_es_mejor=True)
+    if puerta:
+        resumen_asinc(texto, tramos)
     return 0
 
 

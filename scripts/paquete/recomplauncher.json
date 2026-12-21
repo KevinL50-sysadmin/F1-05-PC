@@ -112,6 +112,16 @@
         { "label": "On", "set": { "mostrar_fps": "1" } }
       ],
       "defaults": { "mostrar_fps": "0" }
+    },
+    {
+      "id": "multinucleo",
+      "label": "Multi-core processing",
+      "help": "Spreads the race over more CPU cores, for more frames per second on slow CPUs or CPUs with few cores; the picture and the game do not change.",
+      "choices": [
+        { "label": "Off", "set": { "multinucleo": "0" } },
+        { "label": "On", "set": { "multinucleo": "1" } }
+      ],
+      "defaults": { "multinucleo": "1" }
     }
   ],
   "looks": {

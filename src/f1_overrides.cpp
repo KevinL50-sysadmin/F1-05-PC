@@ -7,6 +7,7 @@
 #include "ps2_runtime.h"
 #include "ps2_salida.h"
 #include "runtime/ps2_ab.h"
+#include "runtime/ps2_intc_queue.h" // ps2SetVif1AsyncAllowed, ps2DeviceSync (patch 0255)
 #include "Stubs/Pad.h"
 #include "../lib/ps2_game_rand.h" // from ps2xRuntime/src/runner, where this file is built
 #include "../../../../../src/f1_panoramica.h" // the project's src/, seen from ps2xRuntime/src/runner (ps2xTest tests it)
@@ -17,6 +18,7 @@
 #include "../../../../../src/f1_campo_vision.h" // the same, for the race cameras' field of view (fov)
 #include "../../../../../src/f1_fisica_volcado.h" // the same, for the player car's physics capture
 #include "../../../../../src/f1_controles.h" // the same, for the PC controls (remap while driving, press to assign)
+#include "../../../../../src/f1_multinucleo.h" // the same, for the asynchronous VIF1 worker's game hook
 #include "../lib/ps2_game_font.h" // from ps2xRuntime/src/runner, where this file is built
 #include "ps2_display.h"
 #include "ps2_options.h"
@@ -992,6 +994,7 @@ namespace
     // takes the values F10/F11 changed (syncGameOptions); "recordar", "descartar" and "por_defecto" keep, restore or
     // reset the page's options (f1_opciones_juego.h: clavesPagina); "guardar" writes settings.ini; "ventanas",
     // "ventana_ancho"/"ventana_alto" (of list entry v), "tamano_ventana"[, v] and "gs_en_uso" are PC DISPLAY's;
+    // "multinucleo_hilo" (the worker exists, multinucleo T5) is PC GRAPHICS';
     // "capturar", action / "captura" and a boton_* with a value are CONTROLES PC's (controlesPc::puente);
     // "prueba", v logs "[f1-05:opciones] puente ok vsync=<v>" (the bridge check of kExtensionOpciones); "entrada" /
     // "entrada_pausa", v log where the PC OPTIONS entry was put (T5); "error_letra", c and "error", page log a Lua error
@@ -1522,6 +1525,11 @@ namespace
         else if (clave == "gs_en_uso")
         {
             resultado = PS2OptionsMenu::gameGsInUse() == "gpu" ? 1.0f : 0.0f;
+        }
+        else if (clave == "multinucleo_hilo")
+        {
+            // multinucleo T5: 1 = the worker exists (the game started with the option on); 0 = ON needs a restart.
+            resultado = ps2Vif1AsyncWorkerCreated() ? 1.0f : 0.0f;
         }
         else if (clave == "error_letra")
         {
@@ -2147,6 +2155,149 @@ namespace
                   << (gancho ? "puesto" : "sin poner") << (diag ? ", F1_FOV_DIAG" : "") << ")" << std::endl;
     }
 
+    // ---- The asynchronous VIF1/VU1/GIF worker's game hook (odd/tasks/multinucleo.md T3; src/f1_multinucleo.h) ----
+    // Only with the runtime's worker (ps2Vif1AsyncWorkerCreated: PS2X_VIF1_ASINC=1 at start, set by the multinucleo
+    // option of settings.ini since T5, or by hand, which wins; patch 0255): without it nothing is hooked.
+    // - The gate (F1 06: ps2SetVif1AsyncAllowed(ps2x::raceOnScreen()) at the end of every frame): at the entry of the
+    //   race's frame end sub_0012DDF0, allowed while the multinucleo option is on (read every frame, T5) and the
+    //   player is driving (controlesPc::leer + conduciendo, the gate
+    //   validated in odd/notas/conduccion-f105.md); sub_002CF8C8 or sub_002CF338 called from any other frame loop closes
+    //   it at once (f1::multinucleo::cierra; sub_002CF8C8 inside sub_002CFB20, the start of every list, does not). "[multinucleo] carrera: si/no" on every change (at most 400 lines).
+    // - sub_002CF830 (the wait for list N, spinning on *0x41C688; F1 06's func_2D52F8): ps2DeviceSync before the game's
+    //   loop, so the EE sleeps until the worker drains instead of spinning. The worker's job end posts the VIF1
+    //   interrupt through the DMAC/INTC queue (setJobDone -> EeEvent Dmac), and the handler sub_002CCD58 decrements
+    //   *0x41C688 on the EE as without the worker. No-op with nothing queued.
+    // - F1 06's elastic VBLANK fix (func_2D5560, A/B 192) has no counterpart here: F1 05 has no host-side elastic
+    //   VBLANK (its 0106 is only the semaphore's max_count); the game's own skip (sub_0012DC20 / sub_0012DD30 ->
+    //   sub_002CFA98) re-reads the VBLANK counter *0x41C694 every frame (and sub_0012DD30 stores it in *0x413B08 on both
+    //   paths), so a skipped wait never carries over to the next frame.
+    namespace multinucleo
+    {
+        using namespace f1::multinucleo;
+        Puerta g_puerta;
+        PS2Runtime::RecompiledFunction g_finCarreraOriginal = nullptr;
+        PS2Runtime::RecompiledFunction g_esperaListasOriginal = nullptr;
+        PS2Runtime::RecompiledFunction g_lanzarListaOriginal = nullptr;
+        PS2Runtime::RecompiledFunction g_esperaBucleOriginal = nullptr;
+        uint64_t g_finesCarrera = 0u; // entries of sub_0012DDF0
+        uint64_t g_esperas = 0u;      // entries of sub_002CF830
+        uint64_t g_esperasAbierta = 0u; // ... of them with the gate open
+        bool g_puertaPuesta = false;  // the three gate hooks are in: without one of them the gate never opens
+
+        void aplicar(const uint8_t *rdram, bool cambio, const char *donde, uint32_t ra)
+        {
+            ps2SetVif1AsyncAllowed(g_puerta.abierta);
+            if (!cambio || g_puerta.cambios > 400u)
+                return;
+            const controlesPc::Lectura l = controlesPc::leer(rdram);
+            char texto[256];
+            std::snprintf(texto, sizeof(texto),
+                          "[multinucleo] carrera: %s t=%.3f en %s ra=0x%x fines0x12DDF0=%llu servidor=%d estado=%d "
+                          "repeticion=%u mascara=0x%llx *0x415B3C=0x%x",
+                          g_puerta.abierta ? "si" : "no", segundosDesdeArranque(), donde, ra,
+                          static_cast<unsigned long long>(g_finesCarrera), int(l.servidor),
+                          static_cast<int32_t>(l.estado), l.repeticion, static_cast<unsigned long long>(l.mascara),
+                          f1::lua_volcado::leer32(rdram, 0x00415B3Cu));
+            std::cout << texto << std::endl;
+        }
+
+        // T5: the effective multinucleo option (settings.ini, PS2X_VIF1_ASINC over it and the PC GRAPHICS row live),
+        // read on every race frame end; a change is logged once.
+        bool opcionMultinucleo()
+        {
+            bool hayModelo = false;
+            float valor = 0.0f;
+#if defined(PS2X_ENABLE_DEBUG_UI)
+            hayModelo = PS2OptionsMenu::gameOptionNumber("multinucleo", valor);
+#endif
+            const bool encendida = opcionEncendida(hayModelo, valor, std::getenv("PS2X_VIF1_ASINC"));
+            static int s_antes = -1;
+            if (s_antes != int(encendida))
+            {
+                std::cout << "[multinucleo] opcion: " << (encendida ? "si" : "no") << " t=" << segundosDesdeArranque()
+                          << (hayModelo ? " (modelo de opciones)" : " (PS2X_VIF1_ASINC)") << std::endl;
+                s_antes = int(encendida);
+            }
+            return encendida;
+        }
+
+        void finCarrera(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == kFinCarrera)
+            {
+                ++g_finesCarrera;
+                const controlesPc::Lectura l = controlesPc::leer(rdram);
+                const bool conduce = permiteTrabajador(
+                    g_puertaPuesta, opcionMultinucleo(),
+                    f1::controles::conduciendo(l.estado, l.repeticion, l.mascara, l.servidor));
+                aplicar(rdram, g_puerta.finDeCarrera(conduce), "0x12DDF0", GPR_U32(ctx, 31));
+            }
+            g_finCarreraOriginal(rdram, ctx, runtime);
+        }
+
+        void esperaListas(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == kEsperaListas)
+            {
+                const uint32_t ra = GPR_U32(ctx, 31);
+                const bool cambio = g_puerta.llamada(kEsperaListas, ra);
+                if (cambio || cierra(kEsperaListas, ra))
+                    aplicar(rdram, cambio, "0x2CF8C8", ra);
+            }
+            g_esperaListasOriginal(rdram, ctx, runtime);
+        }
+
+        void lanzarLista(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == kLanzarLista)
+            {
+                const uint32_t ra = GPR_U32(ctx, 31);
+                const bool cambio = g_puerta.llamada(kLanzarLista, ra);
+                if (cambio || cierra(kLanzarLista, ra))
+                    aplicar(rdram, cambio, "0x2CF338", ra);
+            }
+            g_lanzarListaOriginal(rdram, ctx, runtime);
+        }
+
+        void esperaBucle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == kEsperaBucle)
+            {
+                const uint32_t antes = f1::lua_volcado::leer32(rdram, kListasPendientes);
+                ps2DeviceSync("espera2CF830");
+                const bool anotar = g_esperas++ < 10u || (g_puerta.abierta && g_esperasAbierta++ < 20u);
+                if (anotar)
+                    std::cout << "[multinucleo] espera 0x2CF830 ra=0x" << std::hex << GPR_U32(ctx, 31) << std::dec
+                              << " pendientes=" << static_cast<int32_t>(antes) << " tras sincronizar="
+                              << static_cast<int32_t>(f1::lua_volcado::leer32(rdram, kListasPendientes))
+                              << " puerta=" << (g_puerta.abierta ? "si" : "no") << std::endl;
+            }
+            g_esperaBucleOriginal(rdram, ctx, runtime);
+        }
+
+        // T5: whenever the runtime created its worker (the multinucleo option or PS2X_VIF1_ASINC=1 at start).
+        void instalar(PS2Runtime &runtime)
+        {
+            if (!ps2Vif1AsyncWorkerCreated())
+                return;
+            auto poner = [&runtime](uint32_t direccion, PS2Runtime::RecompiledFunction gancho,
+                                    PS2Runtime::RecompiledFunction &original)
+            {
+                original = runtime.lookupFunction(direccion);
+                if (original != nullptr && !runtime.replaceFunction(direccion, gancho))
+                    original = nullptr;
+                return original != nullptr;
+            };
+            const bool fin = poner(kFinCarrera, finCarrera, g_finCarreraOriginal);
+            const bool espera = poner(kEsperaListas, esperaListas, g_esperaListasOriginal);
+            const bool lanzar = poner(kLanzarLista, lanzarLista, g_lanzarListaOriginal);
+            const bool bucle = poner(kEsperaBucle, esperaBucle, g_esperaBucleOriginal);
+            g_puertaPuesta = fin && espera && lanzar;
+            std::cout << "[multinucleo] trabajador creado (opcion multinucleo o PS2X_VIF1_ASINC=1): ganchos 0x12DDF0="
+                      << fin << " 0x2CF8C8=" << espera << " 0x2CF338=" << lanzar << " 0x2CF830=" << bucle << std::endl;
+        }
+    }
+
     // ---- The player car's physics capture (F1_FISICA_VOLCAR=<dir>; src/f1_fisica_volcado.h) ----
     // Off by default: without the variable nothing is hooked. With it, every generated table entry (the entry and the
     // resume addresses) of 0x3ACEA8, 0x399240, 0x172668 and 0x173268 goes through fisicaGancho<K>, which only reads
@@ -2444,6 +2595,7 @@ namespace
         instalarLetras(runtime);
         instalarLua(runtime);
         instalarCampoVision(runtime);
+        multinucleo::instalar(runtime);
         instalarFisica(runtime);
         arrancarPulsaciones();
         arrancarAb();

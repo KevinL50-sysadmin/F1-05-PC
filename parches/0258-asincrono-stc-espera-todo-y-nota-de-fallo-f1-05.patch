@@ -1,0 +1,317 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_intc_queue.h b/ps2xRuntime/include/runtime/ps2_intc_queue.h
+index d760377..074acf5 100644
+--- a/ps2xRuntime/include/runtime/ps2_intc_queue.h
++++ b/ps2xRuntime/include/runtime/ps2_intc_queue.h
+@@ -67,12 +67,21 @@ public:
+     Ps2AsyncWorker &operator=(const Ps2AsyncWorker &) = delete;
+ 
+     // Queues a job (one producer: the EE thread). Never waits for the job in progress. Returns its number (1, 2, ...).
+-    uint64_t post(std::function<void()> job);
++    // origin: where the job comes from (a string literal: "dma-vif1", "dma-gif", "vif1-stc"), for the error note.
++    uint64_t post(std::function<void()> job, const char *origin = "trabajo");
+     // Until every job posted so far has run. Returns at once on the worker itself. why, address: who waits and for
+     // what register (diagnostics). A job's exception is rethrown here, once (or by the next syncTo or post; patch 0244).
++    // Patch 0250: before rethrowing it, the EE writes a note to stderr (F1-05.log),
++    //   [vif1:asinc] fallo del trabajo <n> (<origin>) del hilo <name>: <what>; relanzado en el EE al esperar
++    //   <why>@0x<address> (ese acceso no es la causa)
++    // because the exception then leaves from an access that did not cause it (a Load/Store turns it into an address
++    // error; from ps2DeviceSync, a GS syscall or a transfer it reaches "Error during program execution" with the throw
++    // stack of the wait): the crash report names the job with that line.
+     void sync(const char *why, uint32_t address = 0u);
+     // Until job number `job` has run (0: nothing to wait for).
+     void syncTo(uint64_t job, const char *why, uint32_t address = 0u);
++    // Patch 0250: the last note written when a job's exception was rethrown (empty if none yet).
++    std::string lastJobErrorNote() const;
+     bool busy() const { return m_done.load(std::memory_order_acquire) != m_posted.load(std::memory_order_acquire); }
+     bool onWorker() const;
+     uint64_t posted() const { return m_posted.load(std::memory_order_acquire); }
+@@ -89,16 +98,25 @@ public:
+ private:
+     void loop();
+     // Patch 0244: a job's exception, kept by the worker and rethrown on the EE by its next sync, syncTo or post.
+-    void keepJobError();
+-    void rethrowJobError();
+-    std::mutex m_errorMutex;
++    void keepJobError(uint64_t number, const char *origin, const char *what);
++    void rethrowJobError(const char *why, uint32_t address);
++    mutable std::mutex m_errorMutex;
+     std::exception_ptr m_error;
++    uint64_t m_errorJob = 0u; // patch 0250: number, origin and text of the failed job, and the last note
++    const char *m_errorOrigin = nullptr;
++    std::string m_errorWhat;
++    std::string m_errorNote;
+     std::atomic<bool> m_failed{false};
+ 
+     const char *m_name;
+     std::mutex m_mutex;
+     std::condition_variable m_wake;
+-    std::deque<std::function<void()>> m_jobs;
++    struct Job
++    {
++        std::function<void()> run;
++        const char *origin = nullptr;
++    };
++    std::deque<Job> m_jobs;
+     std::atomic<uint64_t> m_posted{0u};
+     std::atomic<uint64_t> m_done{0u};
+     std::atomic<bool> m_stop{false};
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index b423834..f523a1d 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -350,12 +350,12 @@ bool Ps2AsyncWorker::onWorker() const
+     return t_asyncWorker == this;
+ }
+ 
+-uint64_t Ps2AsyncWorker::post(std::function<void()> job)
++uint64_t Ps2AsyncWorker::post(std::function<void()> job, const char *origin)
+ {
+-    rethrowJobError(); // patch 0244
++    rethrowJobError("post", 0u); // patch 0244
+     {
+         std::lock_guard<std::mutex> lock(m_mutex);
+-        m_jobs.push_back(std::move(job));
++        m_jobs.push_back(Job{std::move(job), origin});
+     }
+     const uint64_t number = m_posted.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+     if (m_sleeping.load(std::memory_order_seq_cst))
+@@ -375,7 +375,7 @@ void Ps2AsyncWorker::syncTo(uint64_t target, const char *why, uint32_t address)
+     uint64_t done = m_done.load(std::memory_order_acquire);
+     if (done >= target)
+     {
+-        rethrowJobError(); // patch 0244
++        rethrowJobError(why, address); // patch 0244
+         return;
+     }
+     const uint64_t start = asyncSteadyNs();
+@@ -408,35 +408,60 @@ void Ps2AsyncWorker::syncTo(uint64_t target, const char *why, uint32_t address)
+             break;
+         }
+     }
+-    rethrowJobError(); // patch 0244
++    rethrowJobError(why, address); // patch 0244
+ }
+ 
+ // Patch 0244: an exception thrown by a job reaches the EE at its next wait for the worker (or its next post), as it
+ // reached the access that ran the job before patch 0243 (PS2Runtime::Load*/Store* turn it into an address error).
+ // Once: the EE decides what follows; the jobs queued after it still run.
+-void Ps2AsyncWorker::rethrowJobError()
++// Patch 0250: with a note first (see sync in the header), so the report names the job and not the access.
++void Ps2AsyncWorker::rethrowJobError(const char *why, uint32_t address)
+ {
+     if (!m_failed.load(std::memory_order_acquire) || onWorker())
+         return;
+     std::exception_ptr error;
++    std::string note;
+     {
+         std::lock_guard<std::mutex> lock(m_errorMutex);
+         error = m_error;
+         m_error = nullptr;
+         m_failed.store(false, std::memory_order_release);
+-    }
++        char buffer[192];
++        std::snprintf(buffer, sizeof(buffer), "[vif1:asinc] fallo del trabajo %llu (%s) del hilo %s: ",
++                      static_cast<unsigned long long>(m_errorJob), m_errorOrigin ? m_errorOrigin : "trabajo",
++                      m_name ? m_name : "?");
++        note = buffer;
++        note += m_errorWhat;
++        std::snprintf(buffer, sizeof(buffer), "; relanzado en el EE al esperar %s@0x%x (ese acceso no es la causa)\n",
++                      why ? why : "?", address);
++        note += buffer;
++        m_errorNote = note;
++    }
++    std::fputs(note.c_str(), stderr);
++    std::fflush(stderr); // F1 05: the note goes to stderr only (no ps2x::salida::aLaConsola here)
+     if (error)
+         std::rethrow_exception(error);
+ }
+ 
+-void Ps2AsyncWorker::keepJobError()
++void Ps2AsyncWorker::keepJobError(uint64_t number, const char *origin, const char *what)
+ {
+     std::lock_guard<std::mutex> lock(m_errorMutex);
+     if (!m_error)
++    {
+         m_error = std::current_exception();
++        m_errorJob = number;
++        m_errorOrigin = origin;
++        m_errorWhat = what ? what : "";
++    }
+     m_failed.store(true, std::memory_order_release);
+ }
+ 
++std::string Ps2AsyncWorker::lastJobErrorNote() const
++{
++    std::lock_guard<std::mutex> lock(m_errorMutex);
++    return m_errorNote;
++}
++
+ std::string Ps2AsyncWorker::takeWaitReport()
+ {
+     std::lock_guard<std::mutex> lock(m_reasonMutex);
+@@ -473,7 +498,7 @@ void Ps2AsyncWorker::loop()
+                            !m_stop.load(std::memory_order_relaxed);
+              ++spin)
+             _mm_pause();
+-        std::function<void()> job;
++        Job job;
+         {
+             std::unique_lock<std::mutex> lock(m_mutex);
+             while (m_jobs.empty())
+@@ -491,19 +516,19 @@ void Ps2AsyncWorker::loop()
+         const uint64_t start = asyncSteadyNs();
+         try
+         {
+-            job();
++            job.run();
+         }
+         catch (const std::exception &e)
+         {
+             std::fprintf(stderr, "[vif1:asinc] excepcion en un trabajo: %s\n", e.what());
+-            keepJobError(); // patch 0244: the EE rethrows it at its next wait
++            keepJobError(next + 1u, job.origin, e.what()); // patch 0244: the EE rethrows it at its next wait
+         }
+         catch (...)
+         {
+             std::fprintf(stderr, "[vif1:asinc] excepcion desconocida en un trabajo\n");
+-            keepJobError();
++            keepJobError(next + 1u, job.origin, "excepcion desconocida");
+         }
+-        job = nullptr;
++        job.run = nullptr;
+         if (m_jobDone != nullptr)
+             m_jobDone();
+         m_busyNs.fetch_add(asyncSteadyNs() - start, std::memory_order_relaxed);
+@@ -1891,7 +1916,14 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+     // its queue; a DMA start (D1/D2_CHCR.STR) waits for its previous job too (the channel registers are shared).
+     const bool queuedRestart = address == 0x10003C10u && (value & 0x9u) == 0x8u && asyncNow();
+     if (!queuedRestart)
+-        asyncSyncGroup(ioNeedsAsyncSync(address, true), "escribir", address);
++    {
++        int group = ioNeedsAsyncSync(address, true);
++        // Patch 0250: an STC that resumes the VIF1 here (async mode off, or with RST) sends PATH2 packets to the GIF
++        // arbiter, which a GIF job queued before may still be using: it waits for every job, not only the VIF1 ones.
++        if (address == 0x10003C10u && (value & 0x8u) != 0u && group != kAsyncNone)
++            group = kAsyncAll;
++        asyncSyncGroup(group, "escribir", address);
++    }
+     size_t timerIndex = 0u;
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+@@ -2017,7 +2049,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 if (queuedRestart)
+                 {
+                     ensureAsyncKeys();
+-                    m_lastVif1Job = m_asyncWorker->post([this]() { resumeVif1AfterStall(); });
++                    m_lastVif1Job = m_asyncWorker->post([this]() { resumeVif1AfterStall(); }, "vif1-stc");
+                 }
+                 else
+                     resumeVif1AfterStall();
+@@ -2423,7 +2455,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         m_asyncWorker->post([this, vif1, list = std::move(list)]() mutable
+                                             {
+                                                 const bool had = vif1 ? processVif1List(list) : processGifList(list);
+-                                                finishTransfers(!vif1 && had, false, vif1 && had, true); });
++                                                finishTransfers(!vif1 && had, false, vif1 && had, true); },
++                                            vif1 ? "dma-vif1" : "dma-gif");
+                     (vif1 ? m_lastVif1Job : m_lastGifJob) = job;
+                 }
+                 else if (autoProcessTransfers && channelBase == 0x10008000u && asyncNow())
+diff --git a/ps2xTest/src/ps2_memory_tests.cpp b/ps2xTest/src/ps2_memory_tests.cpp
+index 6d8c296..df0873e 100644
+--- a/ps2xTest/src/ps2_memory_tests.cpp
++++ b/ps2xTest/src/ps2_memory_tests.cpp
+@@ -2898,6 +2898,44 @@ void register_ps2_memory_tests()
+             mem.setAsyncWorker(nullptr);
+         });
+ 
++        // Patch 0250 (W1 of the v130 verification): with the async mode switched off and a GIF job still queued, an
++        // STC resumes the VIF1 on the EE, which sends PATH2 packets to the GIF arbiter: it must wait for every job,
++        // not only the VIF1 ones (ioNeedsAsyncSync says kAsyncVif1 for VIF1_FBRST).
++        tc.Run("async off with a job queued: an STC on the caller waits for every job", [](TestCase &t)
++        {
++            PS2Memory mem; t.IsTrue(mem.initialize(), "init");
++            Ps2AsyncWorker worker("prueba"); mem.setAsyncWorker(&worker);
++            mem.setAsyncAllowed(true); g_ps2AbMode.store(0); mem.ensureAsyncKeys();
++            std::atomic<bool> go{false};
++            worker.post([&]() { while (!go.load()) std::this_thread::yield(); }); // stands for a GIF job
++            mem.setAsyncAllowed(false);
++            std::atomic<bool> wrote{false};
++            std::thread ee([&]() { mem.writeIORegister(0x10003C10u, 0x8u); wrote.store(true); });
++            std::this_thread::sleep_for(std::chrono::milliseconds(100));
++            const bool before = wrote.load();
++            go.store(true); ee.join(); worker.sync("prueba");
++            t.IsFalse(before, "the STC resumed on the EE should wait for the queued jobs (GIF arbiter)");
++            mem.setAsyncWorker(nullptr);
++        });
++
++        // PRESERVE (0250): a VIF1_FBRST write without STC still waits only for the VIF1 group (a GIF job may run).
++        tc.Run("async: a VIF1_FBRST write without STC still waits only for the VIF1 jobs", [](TestCase &t)
++        {
++            PS2Memory mem; t.IsTrue(mem.initialize(), "init");
++            Ps2AsyncWorker worker("prueba"); mem.setAsyncWorker(&worker);
++            mem.setAsyncAllowed(true); g_ps2AbMode.store(0); mem.ensureAsyncKeys();
++            std::atomic<bool> go{false};
++            worker.post([&]() { while (!go.load()) std::this_thread::yield(); }); // not a VIF1 job
++            mem.setAsyncAllowed(false);
++            std::atomic<bool> wrote{false};
++            std::thread ee([&]() { mem.writeIORegister(0x10003C10u, 0x4u); wrote.store(true); }); // STP only
++            std::this_thread::sleep_for(std::chrono::milliseconds(100));
++            const bool before = wrote.load();
++            go.store(true); ee.join(); worker.sync("prueba");
++            t.IsTrue(before, "without STC the write does not wait for jobs other than the VIF1 ones");
++            mem.setAsyncWorker(nullptr);
++        });
++
+         tc.Run("async write8 and write16 to a missing I/O key wait for a busy worker", [](TestCase &t)
+         {
+             for (const int width : {8, 16})
+@@ -2978,6 +3016,48 @@ void register_ps2_memory_tests()
+             worker.post([]() { throw std::runtime_error("al cerrar"); }); // the destructor must not throw
+         });
+ 
++        // Patch 0250 (W2 of the v130 verification): the rethrown exception reaches the game thread from an EE wait
++        // that did not cause it ("Error during program execution" and the throw stack name that access), so the
++        // worker writes first which job failed, where it came from and which wait rethrows it.
++        tc.Run("an async job's exception is logged with its job, origin and the EE wait that rethrows it", [](TestCase &t)
++        {
++            Ps2AsyncWorker worker("prueba");
++            t.Equals(worker.lastJobErrorNote(), std::string(), "no note before any failure");
++            worker.post([]() {}, "vif1-stc");
++            worker.post([]() { throw std::runtime_error("fallo de prueba"); }, "dma-vif1");
++            std::string message;
++            try
++            {
++                worker.sync("espera2D52F8", 0x10003C10u);
++            }
++            catch (const std::runtime_error &e)
++            {
++                message = e.what();
++            }
++            t.Equals(message, std::string("fallo de prueba"), "the same exception still reaches the EE");
++            t.Equals(worker.lastJobErrorNote(),
++                     std::string("[vif1:asinc] fallo del trabajo 2 (dma-vif1) del hilo prueba: fallo de prueba; "
++                                 "relanzado en el EE al esperar espera2D52F8@0x10003c10 (ese acceso no es la causa)\n"),
++                     "the note names the job, its origin, the error and the wait");
++            worker.post([]() { throw 7; });
++            while (worker.busy())
++                std::this_thread::yield(); // the job has failed: the next post rethrows it
++            bool unknown = false;
++            try
++            {
++                worker.post([]() {}, "dma-gif");
++            }
++            catch (const int value)
++            {
++                unknown = value == 7;
++            }
++            t.IsTrue(unknown, "a non-std exception still reaches the EE");
++            t.Equals(worker.lastJobErrorNote(),
++                     std::string("[vif1:asinc] fallo del trabajo 3 (trabajo) del hilo prueba: excepcion desconocida; "
++                                 "relanzado en el EE al esperar post@0x0 (ese acceso no es la causa)\n"),
++                     "a job without origin and a rethrow from post are named too");
++        });
++
+         // Patch 0244 (T7, the pause hang of the usage test): many lists with many i-bit stalls, each resumed by an STC
+         // the "EE" writes after it sees the INTC 5 and reads MARK (as the game's handler, func_2CB0B8), with the
+         // async mode switched off and on again between lists and in the middle of a stalled list (race -> menu).

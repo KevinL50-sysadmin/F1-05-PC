@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
+### Added
+
+- **Multi-core processing**, on by default: during a race the VU1 and drawing work runs on a second thread while the
+  rest of the game prepares the next frame, so slow CPUs and CPUs with few cores get more frames per second. The
+  picture and the game stay the same ([#8](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/8)). It is the new
+  MULTI-CORE PROCESSING row of PC GRAPHICS (PROCESADOR MULTINÚCLEO in Spanish; also in DEFAULT VALUES), `multinucleo`
+  in `config\settings.ini` (1 on, 0 off; the environment variable `PS2X_VIF1_ASINC` wins over it and locks the row)
+  and a setting in RecompLauncher. Turning it off applies from the next race frame; turning it on after starting the
+  game with it off needs a restart (the row says ON RESTART).
+- Multi-core processing only runs while you drive (races, practice, qualifying and Time Trial); the menus, the pause
+  and the replays work as before.
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed

@@ -1,0 +1,44 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index f523a1d..a05c3e5 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -621,11 +621,17 @@ int PS2Memory::ioNeedsAsyncSync(uint32_t address, bool write)
+     if (address >= 0x10000000u && address < 0x10002000u)
+         return kAsyncNone; // EE timers (not in the map)
+     // The VIF1 jobs never touch the D2 registers and the GIF jobs never touch the VIF1, D1 or VU1 state: each group
+-    // only waits for its own jobs (the GIF registers, GIF_STAT's M3P from the VIF1 included, wait for all).
+-    if ((address >= 0x10003C00u && address < 0x10003E00u) || (address >= 0x10009000u && address < 0x10009100u))
+-        return kAsyncVif1;
+-    if (address >= 0x1000A000u && address < 0x1000A100u)
+-        return kAsyncGif;
++    // only waits for its own jobs (the GIF registers, GIF_STAT's M3P from the VIF1 included, wait for all). Patch
++    // 0260: but a write that inserts its key waits for every job, since the other group may be looking a key up in
++    // the same map while it rehashes.
++    const bool vif1Group =
++        (address >= 0x10003C00u && address < 0x10003E00u) || (address >= 0x10009000u && address < 0x10009100u);
++    if (vif1Group || (address >= 0x1000A000u && address < 0x1000A100u))
++    {
++        if (write && m_ioRegisters.find(address & ~3u) == m_ioRegisters.end())
++            return kAsyncAll;
++        return vif1Group ? kAsyncVif1 : kAsyncGif;
++    }
+     const bool independent = address == 0x1000E010u || (address >= 0x1000D000u && address < 0x1000D500u) ||
+                              (address >= 0x1000E000u && address < 0x1000E070u) || address == 0x1000F000u ||
+                              address == 0x1000F010u || address == 0x1000F520u || address == 0x1000F590u ||
+diff --git a/ps2xTest/src/ps2_memory_tests.cpp b/ps2xTest/src/ps2_memory_tests.cpp
+index df0873e..2dfebed 100644
+--- a/ps2xTest/src/ps2_memory_tests.cpp
++++ b/ps2xTest/src/ps2_memory_tests.cpp
+@@ -2887,6 +2887,12 @@ void register_ps2_memory_tests()
+                 {0x1000E020u, true, M::kAsyncAll, "D_PCR write of a missing key (inserts)"},
+                 {0x1000E000u, false, M::kAsyncAll, "D_CTRL read of a missing key (CHCR-like, inserts)"},
+                 {0x1000F010u, true, M::kAsyncAll, "INTC_MASK write of a missing key"},
++                // Patch 0260: a group register write that inserts its key waits for every job (the other group
++                // may be looking a key up in the same map).
++                {0x10003C20u, true, M::kAsyncAll, "VIF1_ERR write of a missing key (inserts)"},
++                {0x10009080u, true, M::kAsyncAll, "D1 write of a missing key (inserts)"},
++                {0x1000A080u, true, M::kAsyncAll, "D2 write of a missing key (inserts)"},
++                {0x10003C20u, false, M::kAsyncVif1, "VIF1_ERR read of a missing key (no insert)"},
+             };
+             for (const Row &row : rows)
+                 t.Equals(mem.ioNeedsAsyncSync(row.address, row.write), row.group, row.what);

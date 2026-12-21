@@ -8,6 +8,8 @@
 # -Ventana: captura la ventana tal como se ve (con el filtro de la imagen y el contador de FPS) en vez del fotograma
 # del juego: el juego guarda la ventana (PS2X_CAPTURA_VENTANA=1). -PrintWindow: la captura siempre con PrintWindow
 # (para comparar con -Ventana).
+# -Afinidad: mascara de procesadores logicos del juego (p. ej. '0xFF'), puesta nada mas arrancarlo (CPU simulada lenta,
+# multinucleo.md T4; con -FrecMaxMHz de scripts\ab\correr-ab.ps1). Por defecto no se toca.
 param(
     [int]$Segundos = 50,
     [string]$Salida = 'logs\captura.png',
@@ -15,7 +17,8 @@ param(
     [string]$Extra = '',
     [switch]$Visible,
     [switch]$Ventana,
-    [switch]$PrintWindow
+    [switch]$PrintWindow,
+    [string]$Afinidad = ''
 )
 if ($Ventana) { $env:PS2X_CAPTURA_VENTANA = '1' }
 if ($Pulsar) { $env:F1_PULSAR = $Pulsar }
@@ -92,6 +95,11 @@ $proc = Start-Process -FilePath (Join-Path $raiz 'build\runner-dev\ps2xRuntime\p
     -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
 $inicio = Get-Date
 try {
+    if ($Afinidad) {
+        $proc.ProcessorAffinity = [IntPtr][Convert]::ToInt64($Afinidad, 16)
+        $proc.Refresh()
+        "Afinidad: 0x{0:X}" -f [int64]$proc.ProcessorAffinity
+    }
     $destino = Join-Path $raiz $Salida
     [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($destino)) # PrintWindow no la crea
     $base = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($destino), [System.IO.Path]::GetFileNameWithoutExtension($destino))

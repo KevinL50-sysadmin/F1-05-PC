@@ -68,6 +68,9 @@ owners.
 - Keep the graphics renderer on **GPU** (`gs = gpu`, the default); the CPU (software) mode is much slower.
 - **Supersampling** and **double resolution** only load the graphics card: raise them if it has room, lower them if
   it is very busy. On a slow CPU they do not help.
+- Keep **MULTI-CORE PROCESSING** on (PC GRAPHICS, `multinucleo = 1`, the default): in a race the VU1 and drawing work
+  runs on a second thread while the rest of the game prepares the next frame, which helps slow CPUs and CPUs with few
+  cores. The picture and the game are the same either way.
 - Use Windows' *High performance* power plan, and close programs you don't need while you play.
 
 ## Installation
@@ -107,8 +110,9 @@ Dump your own disc: the project will never tell you where to download a game ima
 - Close the window (X or Alt+F4) to quit.
 - **PC OPTIONS** sits right below DISPLAY SETTINGS in the game's options menu (edit profile options) and in the pause
   menu's options. It has four pages, built with the game's own menus: PC GRAPHICS (scaling filter, supersampling,
-  double resolution, V-Sync, FPS counter, screen mode), PC DISPLAY (picture shape, window size, graphics renderer),
-  PC SETTINGS (volume, audio latency, mono, vibration strength, field of view) and PC CONTROLS. Each page has a
+  double resolution, V-Sync, FPS counter, screen mode, multi-core processing), PC DISPLAY (picture shape, window size,
+  graphics renderer), PC SETTINGS (volume, audio latency, mono, vibration strength, field of view) and PC CONTROLS.
+  Each page has a
   DEFAULT VALUES row (on PC CONTROLS only from the main menu, not in the pause); X confirms and saves to
   `config\settings.ini`, Triangle undoes the changes. These settings never touch your memory card profile.
 - **PC CONTROLS** changes the button of the six driving actions (accelerate, brake, gear up, gear down, look back,
@@ -122,7 +126,7 @@ Dump your own disc: the project will never tell you where to download a game ima
   `boton_bajar_marcha`, `boton_mirar_atras`, `boton_camara`, `zona_muerta` in `config\settings.ini`).
 - The PC settings (window mode and size, aspect ratio, scaling filter, supersampling, double resolution, V-Sync, FPS
   counter in the game's own font, volume, audio latency and mono, vibration strength, field of view of the race
-  cameras, graphics renderer, driving buttons, stick dead zone) are in
+  cameras, graphics renderer, multi-core processing, driving buttons, stick dead zone) are in
   `config\settings.ini`, each one explained inside (in Spanish). Delete the file to go back to the defaults. With
   RecompLauncher you can change them on the game's page.
 
@@ -280,7 +284,10 @@ en una `.iso` hecha de tu disco. Lo que más cuenta es la velocidad de un núcle
 cámara lenta (no se salta fotogramas).
 
 **Rendimiento:** deja el dibujo en GPU (el de serie). El supersampling y la doble resolución solo cargan la tarjeta
-gráfica: con una CPU justa no ayudan. Usa el plan de energía Alto rendimiento y cierra lo que no necesites.
+gráfica: con una CPU justa no ayudan. Deja encendido el PROCESADOR MULTINÚCLEO (GRÁFICOS PC, `multinucleo = 1`, el
+de serie): en carrera el trabajo de la VU1 y del dibujo va en otro hilo mientras el resto del juego prepara la imagen
+siguiente, lo que ayuda a las CPU lentas o de pocos núcleos; la imagen y el juego no cambian. Usa el plan de energía
+Alto rendimiento y cierra lo que no necesites.
 
 **Instalación:** descarga el instalador o el `.zip` portable de
 [la última versión](https://github.com/KevinL50-sysadmin/F1-05-PC/releases/latest). El instalador crea los accesos
@@ -297,11 +304,11 @@ distribuye.
 pantalla completa o ventana, F10 aspecto (4:3, 16:9, píxeles de la consola). Para salir, cierra la ventana. Las
 opciones de PC (ventana, tamaño, aspecto, filtro de escalado, supersampling, doble resolución, sincronización
 vertical, contador de FPS con la letra del juego, volumen, latencia y mono del sonido, vibración, campo de visión de
-las cámaras de la carrera, dibujo por GPU o CPU, botones de conducción y zona muerta) están en
+las cámaras de la carrera, dibujo por GPU o CPU, procesador multinúcleo, botones de conducción y zona muerta) están en
 `config\settings.ini`, explicadas dentro; bórralo para volver a las de serie. Con RecompLauncher se cambian en la
 ficha del juego. Dentro del juego, **OPCIONES PC** está justo debajo de OPCIONES DE PANTALLA, en el menú de
-opciones del perfil y en el de la pausa, con cuatro páginas (GRÁFICOS PC, con el contador de FPS; PANTALLA PC;
-AJUSTES PC, con el campo de visión, y CONTROLES PC); ✕ confirma y guarda, △ deshace. En **CONTROLES PC** se
+opciones del perfil y en el de la pausa, con cuatro páginas (GRÁFICOS PC, con el contador de FPS y el procesador
+multinúcleo; PANTALLA PC; AJUSTES PC, con el campo de visión, y CONTROLES PC); ✕ confirma y guarda, △ deshace. En **CONTROLES PC** se
 cambia el botón de las seis acciones de conducción (acelerar, frenar, subir marcha, bajar marcha, mirar atrás y
 cambiar vista): ✕ en una acción y luego el botón nuevo (START cancela), o con izquierda y derecha; si otra acción
 lo tenía, pasa al suyo o a uno libre. Los gatillos conservan la presión (acelerar con R2, o RT en un mando de Xbox,

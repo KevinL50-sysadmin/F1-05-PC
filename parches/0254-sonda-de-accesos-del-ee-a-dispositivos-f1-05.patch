@@ -1,0 +1,384 @@
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 9987a19..a8bf035 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -272,6 +272,48 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
+     // TODO we dont need this anymore so on next release it will be deleted
+ }
+ 
++// F1 06 port, patch 0242 (diagnostic only): hooks for a probe of the EE's device accesses. A game hook can set them to
++// see each load or store of the translated code to a special address (I/O registers, GS privileged registers, VU
++// memory, scratchpad; PS2Runtime::Load*/Store*), each syscall, and when the EE scheduler runs an interrupt-like guest
++// invocation (INTC/DMAC handlers, alarms, GS callbacks, SIF commands). Each access is reported twice: before it runs
++// (after = false, with its value for a store) and after it (after = true), so the probe can time the device work that
++// runs inside the access (the VIF1 and the VU1 run inside the store to D1_CHCR or VIF1_FBRST). Null (the default):
++// nothing is called and nothing changes.
++enum class Ps2ProbeKind : uint8_t
++{
++    Load,
++    Store,
++    Syscall,
++};
++
++using Ps2DeviceAccessProbe = void (*)(Ps2ProbeKind kind, uint32_t address, uint32_t size, uint64_t value, bool after);
++using Ps2EeInterruptProbe = void (*)(bool enter);
++
++extern Ps2DeviceAccessProbe g_ps2DeviceAccessProbe;
++extern Ps2EeInterruptProbe g_ps2EeInterruptProbe;
++
++// Reports an access before it and, from the destructor (also when the access unwinds), after it.
++struct Ps2DeviceProbeScope
++{
++    Ps2DeviceAccessProbe probe;
++    Ps2ProbeKind kind;
++    uint32_t address;
++
++    Ps2DeviceProbeScope(Ps2ProbeKind accessKind, uint32_t accessAddress, uint32_t size, uint64_t value)
++        : probe(g_ps2DeviceAccessProbe), kind(accessKind), address(accessAddress)
++    {
++        if (probe != nullptr)
++            probe(kind, address, size, value, false);
++    }
++    ~Ps2DeviceProbeScope()
++    {
++        if (probe != nullptr)
++            probe(kind, address, 0u, 0u, true);
++    }
++    Ps2DeviceProbeScope(const Ps2DeviceProbeScope &) = delete;
++    Ps2DeviceProbeScope &operator=(const Ps2DeviceProbeScope &) = delete;
++};
++
+ class PS2Runtime
+ {
+ public:
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 836303a..8a6f880 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -544,6 +544,26 @@ void EeScheduler::run()
+             const int dispatchedThread = running->id;
+             const size_t dispatchedInvocations = running->invocations.size();
+             const uint64_t transferSerial = ps2EeControlTransferSerial();
++            // Patch 0242: the device access probe sees the interrupt-like invocations (also when they unwind).
++            struct InterruptProbe
++            {
++                Ps2EeInterruptProbe probe;
++                ~InterruptProbe()
++                {
++                    if (probe != nullptr)
++                        probe(false);
++                }
++            } interruptProbe{nullptr};
++            if (g_ps2EeInterruptProbe != nullptr && !running->invocations.empty())
++            {
++                const GuestInvocationKind kind = running->invocations.back().kind;
++                if (kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm ||
++                    kind == GuestInvocationKind::GsCallback || kind == GuestInvocationKind::SifCommand)
++                {
++                    interruptProbe.probe = g_ps2EeInterruptProbe;
++                    interruptProbe.probe(true);
++                }
++            }
+             function(m_rdram, &context, &m_runtime);
+             m_guestExecuting.store(false, std::memory_order_release);
+             m_insideInterrupt = false;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 4b2a190..1998841 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2889,6 +2889,7 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
+     const uint32_t syscallId = (encodedSyscallId != 0u)
+                                    ? encodedSyscallId
+                                    : getRegU32(ctx, 3); // $v1 / $3 is the EE kernel syscall number
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Syscall, syscallId, 0u, 0u); // patch 0242
+ 
+     if (ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this))
+     {
+@@ -3454,122 +3455,189 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
+     return top - 0x10u;
+ }
+ 
++// Patch 0242: the device access probe hooks (ps2_runtime.h); null unless a game hook sets them.
++Ps2DeviceAccessProbe g_ps2DeviceAccessProbe = nullptr;
++Ps2EeInterruptProbe g_ps2EeInterruptProbe = nullptr;
++
+ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+-    try
+-    {
+-        return m_memory.read8(vaddr);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]() -> uint8_t
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
+-        return 0;
+-    }
++        try
++        {
++            return m_memory.read8(vaddr);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
++            return 0;
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Load, vaddr, 1u, 0u); // patch 0242
++    return access();
+ }
+ 
+ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+-    try
+-    {
+-        return m_memory.read16(vaddr);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]() -> uint16_t
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
+-        return 0;
+-    }
++        try
++        {
++            return m_memory.read16(vaddr);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
++            return 0;
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Load, vaddr, 2u, 0u); // patch 0242
++    return access();
+ }
+ 
+ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+-    try
+-    {
+-        return m_memory.read32(vaddr);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]() -> uint32_t
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
+-        return 0;
+-    }
++        try
++        {
++            return m_memory.read32(vaddr);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
++            return 0;
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Load, vaddr, 4u, 0u); // patch 0242
++    return access();
+ }
+ 
+ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+-    try
++    const auto access = [&]() -> uint64_t
+     {
+-        return m_memory.read64(vaddr);
+-    }
+-    catch (const std::exception &)
+-    {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
+-        return 0;
+-    }
++        try
++        {
++            return m_memory.read64(vaddr);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
++            return 0;
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Load, vaddr, 8u, 0u); // patch 0242
++    return access();
+ }
+ 
+ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+-    try
++    const auto access = [&]() -> __m128i
+     {
+-        return m_memory.read128(vaddr);
+-    }
+-    catch (const std::exception &)
+-    {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
+-        return _mm_setzero_si128();
+-    }
++        try
++        {
++            return m_memory.read128(vaddr);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_LOAD);
++            return _mm_setzero_si128();
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Load, vaddr, 16u, 0u); // patch 0242
++    return access();
+ }
+ 
+ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
+-    try
+-    {
+-        m_memory.write8(vaddr, value);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]()
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
+-    }
++        try
++        {
++            m_memory.write8(vaddr, value);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Store, vaddr, 1u, value); // patch 0242
++    access();
+ }
+ 
+ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 2u, value, 0u, "WRITE16", ctx);
+-    try
+-    {
+-        m_memory.write16(vaddr, value);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]()
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
+-    }
++        try
++        {
++            m_memory.write16(vaddr, value);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Store, vaddr, 2u, value); // patch 0242
++    access();
+ }
+ 
+ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
+-    try
+-    {
+-        m_memory.write32(vaddr, value);
+-        drainCompletedDmacHandlers(rdram);
+-    }
+-    catch (const std::exception &)
++    const auto access = [&]()
+     {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
+-    }
++        try
++        {
++            m_memory.write32(vaddr, value);
++            drainCompletedDmacHandlers(rdram);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Store, vaddr, 4u, value); // patch 0242
++    access();
+ }
+ 
+ void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
+-    try
++    const auto access = [&]()
+     {
+-        m_memory.write64(vaddr, value);
+-    }
+-    catch (const std::exception &)
+-    {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
+-    }
++        try
++        {
++            m_memory.write64(vaddr, value);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Store, vaddr, 8u, value); // patch 0242
++    access();
+ }
+ 
+ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value)
+@@ -3577,14 +3645,21 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
+     alignas(16) uint64_t _parts[2];
+     _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
+     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
+-    try
++    const auto access = [&]()
+     {
+-        m_memory.write128(vaddr, value);
+-    }
+-    catch (const std::exception &)
+-    {
+-        SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
+-    }
++        try
++        {
++            m_memory.write128(vaddr, value);
++        }
++        catch (const std::exception &)
++        {
++            SignalException(ctx, EXCEPTION_ADDRESS_ERROR_STORE);
++        }
++    };
++    if (g_ps2DeviceAccessProbe == nullptr) [[likely]]
++        return access();
++    const Ps2DeviceProbeScope probe(Ps2ProbeKind::Store, vaddr, 16u, _parts[0]); // patch 0242
++    access();
+ }
+ 
+ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,

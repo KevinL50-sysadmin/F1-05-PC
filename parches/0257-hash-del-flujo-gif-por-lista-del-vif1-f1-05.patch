@@ -1,0 +1,413 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_gif_hash.h b/ps2xRuntime/include/runtime/ps2_gif_hash.h
+new file mode 100644
+index 0000000..e0e43e9
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_gif_hash.h
+@@ -0,0 +1,40 @@
++#ifndef PS2_GIF_HASH_H
++#define PS2_GIF_HASH_H
++
++#include <cstdint>
++#include <vector>
++
++// F1 06 port, patch 0245 (diagnostic only; odd/tasks/rendimiento-multinucleo.md T7): a hash of the GIF packet stream
++// (order and content) per VIF1 DMA list, to check that the asynchronous VIF1/VU1/GIF worker of patch 0243 sends the GS
++// exactly what the EE sends (A/B mode 191). Every packet the GS gets from the GIF (ps2GsGifSubmit, on the thread that
++// produces it: the EE, or the worker while it has jobs) goes into the hash of the current unit; a unit ends where the
++// next VIF1 DMA list starts (PS2Memory::processVif1List, on the thread that runs it), so the units fall at the same
++// places of the stream in both modes, whatever the EE does meanwhile. PS2X_HASH_GIF=<file> writes one line per unit:
++//   gifhash n=<unit> h=<hash> e=<shape> paquetes=<packets> bytes=<bytes> hilo=<ee|trab> modo=<A/B mode> t=<s>
++// (the shape: only the size and the first qword, the GIF tag, of each packet). PS2X_HASH_GIF_VOLCADO=<dir>,<every> also
++// dumps units n with n % every in {0, 1} to <dir>/gif-<n>.bin (each packet: its size, 4 bytes, then its bytes).
++// Off (the default): one relaxed load per packet and per list, nothing else.
++struct Ps2GifHashRecord
++{
++    uint64_t unit = 0u;
++    uint64_t hash = 0u;
++    uint64_t shape = 0u; // sizes and first qwords only
++    uint32_t packets = 0u;
++    uint64_t bytes = 0u;
++    bool onWorker = false; // the unit's packets came from the asynchronous worker
++    int abMode = 0;
++};
++
++bool ps2GifHashEnabled();
++// On: records are kept in memory (ps2GifHashTake), or written to `path` when it is not null.
++void ps2GifHashStart(const char *path);
++void ps2GifHashStop();
++// Dumps the units n with n % every in {0, 1} to <dir>/gif-<n>.bin (every 0: none).
++void ps2GifHashDump(const char *dir, uint64_t every);
++void ps2GifHashPacket(const uint8_t *data, uint32_t sizeBytes);
++// The current unit ends (if it has packets) and a new one starts: a VIF1 DMA list starts.
++void ps2GifHashBoundary();
++// The records kept in memory so far (and forgets them).
++std::vector<Ps2GifHashRecord> ps2GifHashTake();
++
++#endif // PS2_GIF_HASH_H
+diff --git a/ps2xRuntime/include/runtime/ps2_intc_queue.h b/ps2xRuntime/include/runtime/ps2_intc_queue.h
+index 7e562ab..d760377 100644
+--- a/ps2xRuntime/include/runtime/ps2_intc_queue.h
++++ b/ps2xRuntime/include/runtime/ps2_intc_queue.h
+@@ -125,6 +125,8 @@ void ps2SetDeviceWorker(Ps2AsyncWorker *worker);
+ void ps2DeviceSync(const char *why);
+ // The caller is the worker thread of the runtime's worker.
+ bool ps2OnDeviceWorker();
++// The caller is the thread of any Ps2AsyncWorker (patch 0245, the GIF stream hash).
++bool ps2OnAsyncWorkerThread();
+ // The game hook allows the runtime's worker (F1 06: while a race is on screen); see ps2_runtime.cpp.
+ void ps2SetVif1AsyncAllowed(bool allowed);
+ 
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 19f3164..c934478 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -6,6 +6,7 @@
+ #include "runtime/ps2_ab.h"
+ #include "runtime/ps2_memory.h"
+ #include "runtime/ps2_intc_queue.h"
++#include "runtime/ps2_gif_hash.h"
+ #include <atomic>
+ #include <algorithm>
+ #include <chrono>
+@@ -751,12 +752,162 @@ void ps2GsGifSubmit(GS &gs, const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (!t_gifWorker)
+         ps2DeviceSync("gifSubmit"); // patch 0243: one producer of the ring at a time (no-op on the worker)
++    if (ps2GifHashEnabled()) [[unlikely]]
++        ps2GifHashPacket(data, sizeBytes); // patch 0245 (diagnostic)
+     const int mode = g_ps2AbMode.load(std::memory_order_relaxed);
+     if (s_gifThreadEnabled && mode != 75 && mode != 76 && mode != 78 && !t_gifWorker && s_gifThread.submit(gs, data, sizeBytes))
+         return;
+     gs.processGIFPacket(data, sizeBytes); // after the queued ones (gifSyncBeforeAccess)
+ }
+ 
++// Patch 0245 (diagnostic; runtime/ps2_gif_hash.h): the GIF stream hash per VIF1 list. The producer of the stream is
++// one thread at a time (the EE, or the worker of patch 0243 while it has jobs, which the EE waits for), so the mutex
++// only orders the hand-overs.
++namespace
++{
++    std::atomic<bool> s_gifHashOn{false};
++    std::mutex s_gifHashMutex;
++    std::FILE *s_gifHashFile = nullptr;
++    std::vector<Ps2GifHashRecord> s_gifHashKept;
++    Ps2GifHashRecord s_gifHashUnit;
++    uint64_t s_gifHashUnits = 0u;
++    std::string s_gifDumpDir;
++    uint64_t s_gifDumpEvery = 0u;
++    std::FILE *s_gifDumpFile = nullptr;
++
++    constexpr uint64_t kGifHashSeed = 0xCBF29CE484222325ull;
++
++    inline uint64_t gifHashMix(uint64_t h, uint64_t word)
++    {
++        h = (h ^ word) * 0x9E3779B97F4A7C15ull;
++        return h ^ (h >> 29);
++    }
++}
++
++bool ps2GifHashEnabled()
++{
++    return s_gifHashOn.load(std::memory_order_relaxed);
++}
++
++void ps2GifHashStart(const char *path)
++{
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    if (s_gifHashFile != nullptr)
++        std::fclose(s_gifHashFile);
++    s_gifHashFile = path != nullptr ? std::fopen(path, "w") : nullptr;
++    s_gifHashKept.clear();
++    s_gifHashUnit = Ps2GifHashRecord{};
++    s_gifHashUnit.hash = kGifHashSeed;
++    s_gifHashUnit.shape = kGifHashSeed;
++    s_gifHashUnits = 0u;
++    s_gifHashOn.store(true, std::memory_order_release);
++}
++
++void ps2GifHashStop()
++{
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    s_gifHashOn.store(false, std::memory_order_release);
++    if (s_gifHashFile != nullptr)
++        std::fclose(s_gifHashFile);
++    s_gifHashFile = nullptr;
++    if (s_gifDumpFile != nullptr)
++        std::fclose(s_gifDumpFile);
++    s_gifDumpFile = nullptr;
++    s_gifDumpEvery = 0u;
++}
++
++void ps2GifHashDump(const char *dir, uint64_t every)
++{
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    s_gifDumpDir = dir != nullptr ? dir : "";
++    s_gifDumpEvery = dir != nullptr ? every : 0u;
++}
++
++void ps2GifHashPacket(const uint8_t *data, uint32_t sizeBytes)
++{
++    if (!ps2GifHashEnabled())
++        return;
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    uint64_t h = gifHashMix(s_gifHashUnit.hash, 0x5041514Bull ^ (static_cast<uint64_t>(sizeBytes) << 32)); // a packet
++    uint32_t i = 0u;
++    for (; i + 8u <= sizeBytes; i += 8u)
++    {
++        uint64_t word = 0u;
++        std::memcpy(&word, data + i, sizeof(word));
++        h = gifHashMix(h, word);
++    }
++    if (i < sizeBytes)
++    {
++        uint64_t word = 0u;
++        std::memcpy(&word, data + i, sizeBytes - i);
++        h = gifHashMix(h, word);
++    }
++    s_gifHashUnit.hash = h;
++    uint64_t tag[2] = {0u, 0u};
++    std::memcpy(tag, data, sizeBytes < 16u ? sizeBytes : 16u);
++    s_gifHashUnit.shape = gifHashMix(gifHashMix(gifHashMix(s_gifHashUnit.shape, sizeBytes), tag[0]), tag[1]);
++    if (s_gifDumpEvery != 0u && (s_gifHashUnits % s_gifDumpEvery) < 2u)
++    {
++        if (s_gifDumpFile == nullptr)
++        {
++            const std::string path = s_gifDumpDir + "/gif-" + std::to_string(s_gifHashUnits) + ".bin";
++            s_gifDumpFile = std::fopen(path.c_str(), "wb");
++        }
++        if (s_gifDumpFile != nullptr)
++        {
++            std::fwrite(&sizeBytes, sizeof(sizeBytes), 1u, s_gifDumpFile);
++            std::fwrite(data, 1u, sizeBytes, s_gifDumpFile);
++        }
++    }
++    ++s_gifHashUnit.packets;
++    s_gifHashUnit.bytes += sizeBytes;
++    s_gifHashUnit.onWorker = s_gifHashUnit.onWorker || ps2OnAsyncWorkerThread();
++}
++
++void ps2GifHashBoundary()
++{
++    if (!ps2GifHashEnabled())
++        return;
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    if (s_gifHashUnit.packets != 0u)
++    {
++        s_gifHashUnit.unit = s_gifHashUnits++;
++        if (s_gifHashFile != nullptr)
++        {
++            const double seconds =
++                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++            std::fprintf(s_gifHashFile,
++                         "gifhash n=%llu h=%016llx e=%016llx paquetes=%u bytes=%llu hilo=%s modo=%d t=%.3f\n",
++                         static_cast<unsigned long long>(s_gifHashUnit.unit),
++                         static_cast<unsigned long long>(s_gifHashUnit.hash),
++                         static_cast<unsigned long long>(s_gifHashUnit.shape), s_gifHashUnit.packets,
++                         static_cast<unsigned long long>(s_gifHashUnit.bytes), s_gifHashUnit.onWorker ? "trab" : "ee",
++                         s_gifHashUnit.abMode, seconds);
++            if ((s_gifHashUnit.unit & 63u) == 0u)
++                std::fflush(s_gifHashFile);
++        }
++        else
++            s_gifHashKept.push_back(s_gifHashUnit);
++    }
++    if (s_gifDumpFile != nullptr)
++    {
++        std::fclose(s_gifDumpFile);
++        s_gifDumpFile = nullptr;
++    }
++    s_gifHashUnit = Ps2GifHashRecord{};
++    s_gifHashUnit.hash = kGifHashSeed;
++    s_gifHashUnit.shape = kGifHashSeed;
++    s_gifHashUnit.abMode = g_ps2AbMode.load(std::memory_order_relaxed);
++}
++
++std::vector<Ps2GifHashRecord> ps2GifHashTake()
++{
++    std::lock_guard<std::mutex> lock(s_gifHashMutex);
++    std::vector<Ps2GifHashRecord> records;
++    records.swap(s_gifHashKept);
++    return records;
++}
++
+ bool ps2GsGifOnWorker()
+ {
+     return t_gifWorker;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index cd8b0ae..b423834 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2,6 +2,7 @@
+ #include "runtime/ps2_address.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/ps2_intc_queue.h"
++#include "runtime/ps2_gif_hash.h"
+ #include "runtime/ps2_ab.h"
+ #include "ps2_ipu.h"
+ #include "ps2_log.h"
+@@ -523,6 +524,11 @@ void ps2DeviceSync(const char *why)
+         worker->sync(why);
+ }
+ 
++bool ps2OnAsyncWorkerThread()
++{
++    return t_asyncWorker != nullptr;
++}
++
+ bool ps2OnDeviceWorker()
+ {
+     const Ps2AsyncWorker *worker = g_deviceWorker.load(std::memory_order_acquire);
+@@ -2683,6 +2689,8 @@ bool PS2Memory::processVif0List(std::vector<PendingTransfer> &list)
+ bool PS2Memory::processVif1List(std::vector<PendingTransfer> &list)
+ {
+     const bool had = !list.empty();
++    if (had && ps2GifHashEnabled()) [[unlikely]]
++        ps2GifHashBoundary(); // patch 0245 (diagnostic): a unit of the GIF stream hash per VIF1 list
+     for (auto &p : list)
+     {
+         if (!p.chainData.empty())
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 886cf56..ca0b79c 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -8,6 +8,7 @@
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/ee_scheduler.h"
+ #include "runtime/ps2_intc_queue.h"
++#include "runtime/ps2_gif_hash.h"
+ #include "ThreadNaming.h"
+ #include "Kernel/Stubs/Audio.h"
+ #include "Kernel/Stubs/GS.h"
+@@ -1943,6 +1944,23 @@ bool PS2Runtime::syncCoreSubsystems()
+     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
+                                     { ps2GsGifSubmit(m_gs, data, size); }); // patch 0082: on the GIF thread
+     m_memory.setGifArbiter(&m_gifArbiter);
++    // Patch 0245 (diagnostic): PS2X_HASH_GIF=<file> writes the GIF stream hash per VIF1 list (runtime/ps2_gif_hash.h).
++    if (const char *hashPath = std::getenv("PS2X_HASH_GIF"); hashPath != nullptr && hashPath[0] != '\0' &&
++                                                             !ps2GifHashEnabled())
++    {
++        ps2GifHashStart(hashPath);
++        std::cout << "[gif:hash] " << hashPath << std::endl;
++        if (const char *dump = std::getenv("PS2X_HASH_GIF_VOLCADO"); dump != nullptr)
++        {
++            // <dir>,<every>
++            const std::string text(dump);
++            const size_t comma = text.rfind(',');
++            const std::string dir = comma == std::string::npos ? text : text.substr(0, comma);
++            const uint64_t every = comma == std::string::npos ? 250u : std::strtoull(text.c_str() + comma + 1, nullptr, 10);
++            ps2GifHashDump(dir.c_str(), every);
++            std::cout << "[gif:hash] volcado " << dir << " cada " << every << std::endl;
++        }
++    }
+     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
+                                  {
+                                      // Patch 0243: on the asynchronous VIF1 worker, no EE context (the scheduler is
+diff --git a/ps2xTest/src/ps2_memory_tests.cpp b/ps2xTest/src/ps2_memory_tests.cpp
+index dad7469..6d8c296 100644
+--- a/ps2xTest/src/ps2_memory_tests.cpp
++++ b/ps2xTest/src/ps2_memory_tests.cpp
+@@ -9,6 +9,7 @@
+ #include "Stubs/GS.h"
+ #include "gs_test_sync.h"
+ #include "runtime/ps2_intc_queue.h"
++#include "runtime/ps2_gif_hash.h"
+ 
+ #include <algorithm>
+ #include <utility>
+@@ -3101,5 +3102,97 @@ void register_ps2_memory_tests()
+             t.Equals(before.posted, 0ull, "mode 191: nothing posted");
+         });
+ 
++        // Patch 0245 (F1 06, rendimiento-multinucleo T7): the GIF stream hash per VIF1 list (runtime/ps2_gif_hash.h).
++        tc.Run("GIF stream hash per VIF1 list is the same with the async worker and in A/B mode 191", [](TestCase &t)
++        {
++            const auto runKicks = [&](int mode, uint8_t flip)
++            {
++                PS2Memory mem;
++                t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
++                Ps2AsyncWorker worker("prueba");
++                mem.setAsyncWorker(&worker);
++                mem.setAsyncAllowed(true);
++                g_ps2AbMode.store(mode);
++                mem.setGifPacketCallback([](const uint8_t *data, uint32_t sizeBytes) { ps2GifHashPacket(data, sizeBytes); });
++                constexpr uint32_t kVif1Ch = 0x10009000u, kGifCh = 0x1000A000u;
++                uint8_t *rdram = mem.getRDRAM();
++                ps2GifHashStart(nullptr);
++                for (uint32_t k = 0; k < 4u; ++k)
++                {
++                    const uint32_t vifSrc = 0x00024000u + k * 0x100u, gifSrc = 0x00026000u + k * 0x100u;
++                    std::memset(rdram + vifSrc, 0, 32u);
++                    const uint32_t cmd = makeVifCmd(0x50u, 0u, 1u); // DIRECT 1 QW
++                    std::memcpy(rdram + vifSrc, &cmd, sizeof(cmd));
++                    for (uint32_t i = 0; i < 16u; ++i)
++                        rdram[vifSrc + 4u + i] = static_cast<uint8_t>(0xA0u + i + k);
++                    for (uint32_t i = 0; i < 32u; ++i)
++                        rdram[gifSrc + i] = static_cast<uint8_t>(0x40u + i + k);
++                    if (k == 2u)
++                        rdram[gifSrc + 31u] ^= flip; // one byte of one packet
++                    mem.writeIORegister(kVif1Ch + 0x10u, vifSrc);
++                    mem.writeIORegister(kVif1Ch + 0x20u, 2u);
++                    mem.writeIORegister(kVif1Ch + 0x00u, 0x100u);
++                    mem.writeIORegister(kGifCh + 0x10u, gifSrc);
++                    mem.writeIORegister(kGifCh + 0x20u, 2u);
++                    mem.writeIORegister(kGifCh + 0x00u, 0x100u);
++                }
++                worker.sync("prueba");
++                ps2GifHashBoundary(); // closes the last unit
++                std::vector<Ps2GifHashRecord> records = ps2GifHashTake();
++                ps2GifHashStop();
++                g_ps2AbMode.store(0);
++                mem.setAsyncWorker(nullptr);
++                return records;
++            };
++            const std::vector<Ps2GifHashRecord> async = runKicks(0, 0u);
++            const std::vector<Ps2GifHashRecord> before = runKicks(191, 0u);
++            const std::vector<Ps2GifHashRecord> changed = runKicks(0, 1u);
++            t.Equals(async.size(), static_cast<size_t>(4u), "one unit per VIF1 list (the empty one before the first is not kept)");
++            t.Equals(before.size(), static_cast<size_t>(4u), "one unit per VIF1 list in mode 191");
++            bool same = async.size() == before.size();
++            bool fromWorker = !async.empty(), fromEe = !before.empty(), twoPackets = true;
++            for (size_t i = 0; i < async.size() && i < before.size(); ++i)
++            {
++                same = same && async[i].hash == before[i].hash && async[i].bytes == before[i].bytes &&
++                       async[i].unit == before[i].unit;
++                fromWorker = fromWorker && async[i].onWorker;
++                fromEe = fromEe && !before[i].onWorker && before[i].abMode == 191;
++                twoPackets = twoPackets && async[i].packets == 2u && async[i].bytes >= 48u;
++            }
++            t.IsTrue(same, "the worker and the EE should give the same hash for each unit");
++            t.IsTrue(fromWorker, "with the worker the units come from it");
++            t.IsTrue(fromEe, "in mode 191 the units come from the EE");
++            t.IsTrue(twoPackets, "each unit has the VIF1 DIRECT packet and the GIF packet");
++            const bool onlyThird = changed.size() == 4u && async.size() == 4u && changed[0].hash == async[0].hash &&
++                                   changed[1].hash == async[1].hash && changed[2].hash != async[2].hash &&
++                                   changed[3].hash == async[3].hash;
++            t.IsTrue(onlyThird, "one changed byte should change only its unit's hash");
++            t.IsTrue(changed.size() == 4u && async.size() == 4u && changed[2].shape == async[2].shape &&
++                         async[2].shape != async[1].shape,
++                     "a payload byte past the first qword leaves the shape (sizes and GIF tags) as it was");
++
++            // Order: the same two packets the other way round give another hash.
++            const uint8_t a[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
++            const uint8_t b[16] = {16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
++            ps2GifHashStart(nullptr);
++            ps2GifHashPacket(a, 16u);
++            ps2GifHashPacket(b, 16u);
++            ps2GifHashBoundary();
++            ps2GifHashPacket(b, 16u);
++            ps2GifHashPacket(a, 16u);
++            ps2GifHashBoundary();
++            ps2GifHashPacket(a, 8u);
++            ps2GifHashPacket(a + 8, 8u);
++            ps2GifHashBoundary();
++            const std::vector<Ps2GifHashRecord> order = ps2GifHashTake();
++            ps2GifHashStop();
++            t.Equals(order.size(), static_cast<size_t>(3u), "three units");
++            t.IsTrue(order.size() == 3u && order[0].hash != order[1].hash, "the packet order should change the hash");
++            t.IsTrue(order.size() == 3u && order[2].hash != order[0].hash && order[2].packets == 2u,
++                     "the packet boundaries should change the hash too");
++            ps2GifHashPacket(a, 16u); // off: nothing kept
++            ps2GifHashBoundary();
++            t.IsTrue(ps2GifHashTake().empty() && !ps2GifHashEnabled(), "off by default and after stop");
++        });
+     });
+ }

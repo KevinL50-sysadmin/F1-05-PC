@@ -328,10 +328,10 @@ Controles y ventana
 - F10: cambia el aspecto (4:3, 16:9, pixeles de la consola).
 - Para salir del juego, cierra la ventana (la X o Alt+F4).
 - Las opciones del PC (modo de la ventana, tamano, aspecto, filtro de la imagen, supersampling, sincronizacion
-  vertical, contador de FPS, campo de vision, volumen, sonido y vibracion) se cambian en el propio juego, en
-  OPCIONES PC (en las opciones del perfil y en las del menu de pausa), y se guardan en config\settings.ini, cada
-  una explicada dentro; borralo para volver a los valores por defecto. Si usas RecompLauncher, tambien se cambian
-  en la ficha del juego.
+  vertical, contador de FPS, procesador multinucleo, campo de vision, volumen, sonido y vibracion) se cambian en el
+  propio juego, en OPCIONES PC (en las opciones del perfil y en las del menu de pausa), y se guardan en
+  config\settings.ini, cada una explicada dentro; borralo para volver a los valores por defecto. Si usas
+  RecompLauncher, tambien se cambian en la ficha del juego.
 - CONTROLES PC, la cuarta pagina de OPCIONES PC: cambia el boton de las seis acciones de conduccion (acelerar,
   frenar, subir y bajar marcha, mirar atras y cambiar de vista) y la zona muerta de los sticks. Los botones nuevos
   solo cuentan al conducir, con la configuracion A o B del mando del juego.
@@ -343,6 +343,8 @@ El juego dibuja en la tarjeta grafica con Vulkan (gs = gpu en settings.ini, lo n
 lento). El supersampling (bordes mas suaves; 2 de serie) y la doble resolucion (alta_resolucion, con supersampling
 4 o mas) solo cargan la tarjeta grafica: subelos si le sobra, bajalos si va muy cargada. La velocidad del juego
 depende sobre todo de un nucleo del procesador: si no llega, el juego va a camara lenta (no se salta imagenes).
+El procesador multinucleo (GRAFICOS PC, multinucleo = 1, de serie) pasa en carrera el trabajo de la VU1 y del
+dibujo a otro hilo: ayuda a los procesadores lentos o de pocos nucleos, y la imagen y el juego no cambian.
 
 La carpeta licenses\ tiene las licencias de los componentes de terceros (paraLLEl-GS, LGPL) y su codigo fuente.
 
@@ -425,10 +427,10 @@ Controls and window
 - F10: changes the aspect ratio (4:3, 16:9, console pixels).
 - To quit the game, close the window (the X or Alt+F4).
 - The PC options (window mode, window size, aspect ratio, scaling filter, supersampling, V-Sync, FPS counter,
-  field of view, volume, sound and vibration) are changed in the game itself, in PC OPTIONS (in the profile
-  options and in the pause menu's options), and are saved in config\settings.ini, each one explained inside (in
-  Spanish); delete it to go back to the defaults. If you use RecompLauncher, they can also be changed on the
-  game's page.
+  multi-core processing, field of view, volume, sound and vibration) are changed in the game itself, in PC OPTIONS
+  (in the profile options and in the pause menu's options), and are saved in config\settings.ini, each one
+  explained inside (in Spanish); delete it to go back to the defaults. If you use RecompLauncher, they can also be
+  changed on the game's page.
 - PC CONTROLS, the fourth page of PC OPTIONS: changes the button of the six driving actions (accelerate, brake,
   gear up and down, look back and change view) and the dead zone of the sticks. The new buttons only count while
   you drive, with the game's controller configuration A or B.
@@ -440,7 +442,8 @@ the .exe, is that part). Without Vulkan, or without pgs_puente.dll, it draws wit
 mode, much slower). Supersampling (smoother edges; 2 by default) and double resolution (alta_resolucion, with
 supersampling 4 or more) only load the graphics card: raise them if it has room, lower them if it is very busy. The
 game's speed depends mostly on one processor core: if it cannot keep up, the game runs in slow motion (it does not
-skip frames).
+skip frames). Multi-core processing (PC GRAPHICS, multinucleo = 1, the default) moves the VU1 and drawing work of
+a race to a second thread: it helps slow CPUs and CPUs with few cores, and the picture and the game do not change.
 
 The licenses\ folder has the licenses of the third-party components (paraLLEl-GS, LGPL) and their source code.
 
