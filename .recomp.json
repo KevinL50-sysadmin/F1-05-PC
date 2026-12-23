@@ -1,0 +1,30 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Formula One 05",
+  "wikidata": "Q1437623",
+  "system": "PS2",
+  "type": "recomp",
+  "original": {
+    "region": "Europe",
+    "revision": "v1.02",
+    "serial": "SCES-53033",
+    "sha1": "b03a3a13c9636c680f8b75e2f1720e572de22a1d"
+  },
+  "project": "F1 05 PC",
+  "status": "released",
+  "targets": ["Windows"],
+  "toolchain": "PS2Recomp",
+  "approach": "Static recompilation of the PS2 executable, GS on the GPU with paraLLEl-GS over Vulkan",
+  "maintainers": [{ "name": "KevinL50-sysadmin", "link": "https://github.com/KevinL50-sysadmin" }],
+  "links": [
+    { "label": "RecompLauncher", "url": "https://recomplauncher.com/game/f1-05-pc" },
+    { "label": "Discord", "url": "https://discord.gg/sSFHTNQsmv" },
+    { "label": "YouTube", "url": "https://www.youtube.com/@f1pcrecomp" }
+  ],
+  "help": [],
+  "launchers": [
+    { "path": "scripts/paquete/recomplauncher.json", "in": "repo", "format": "RecompLauncher" },
+    { "path": "recomplauncher.json", "in": "release", "format": "RecompLauncher" }
+  ],
+  "notes": "Fan project, not affiliated with the rights holders. Bring your own disc: you need your own copy of Formula One 05 PAL (SCES-53033, Redump Europe, Australia v1.02) dumped to an ISO; no game data is distributed."
+}
