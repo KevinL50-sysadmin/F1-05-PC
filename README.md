@@ -10,9 +10,8 @@
 
 # F1 05 PC: a native Windows port of Formula One 05 (PS2) by static recompilation
 
-> **Fan project. Not affiliated with, endorsed by or connected to Sony Interactive Entertainment, SCE Studio Liverpool,
-> Formula One Group, the FIA or any other rights holder.** No game data is distributed: you need your own copy of the
-> game. [Español más abajo](#español).
+> **Fan project. Not affiliated with, endorsed by or connected to Sony Interactive Entertainment, SCE Studio Liverpool, Formula One Group, the FIA or any other rights holder.**
+> No game data is distributed: you need your own copy of the game. [Español más abajo](#español).
 
 **F1 05 PC** turns the European PlayStation 2 release of *Formula One 05* (PAL, SCES-53033) into a native Windows
 program. This is not an emulator running the disc: the game's MIPS code is translated ahead of time into C++ with
@@ -260,9 +259,8 @@ Outline (Windows, from the project root):
 
 ## Español
 
-> **Proyecto de fans. Sin relación con Sony Interactive Entertainment, SCE Studio Liverpool, Formula One Group, la FIA
-> ni ningún otro titular de derechos, ni respaldado por ellos.** No se distribuye nada del juego: necesitas tu propia
-> copia.
+> **Proyecto de fans. Sin relación con Sony Interactive Entertainment, SCE Studio Liverpool, Formula One Group, la FIA ni ningún otro titular de derechos, ni respaldado por ellos.**
+> No se distribuye nada del juego: necesitas tu propia copia.
 
 **F1 05 PC** convierte la edición europea de PlayStation 2 de *Formula One 05* (PAL, SCES-53033) en un programa nativo
 de Windows. No es un emulador que lee el disco: el código MIPS del juego se traduce de antemano a C++ con PS2Recomp y
