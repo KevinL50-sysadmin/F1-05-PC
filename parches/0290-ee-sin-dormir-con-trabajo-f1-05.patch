@@ -1,0 +1,920 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index ef67b8d..9ae607b 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -228,6 +228,15 @@ struct EeKernelSnapshot
+     std::vector<EeEventFlagSnapshot> eventFlags;
+ };
+ 
++// Patch 0290: what the scheduler did with the deadlines due by EE cycles before their host time, since reset().
++struct EeDeadlineStats
++{
++    uint64_t sleepsWithWork = 0;  // waits for the host time although guest work could run (A/B mode 193)
++    uint64_t sleptWithWorkNs = 0; // host time spent in them
++    uint64_t clockRewinds = 0;    // times m_eeCycle went back to real time to let that work run
++    uint64_t rewoundCycles = 0;   // EE cycles taken back in total
++};
++
+ enum class EeEventType : uint8_t
+ {
+     Stop,
+@@ -361,6 +370,8 @@ public:
+     void bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram);
+ 
+     [[nodiscard]] EeKernelSnapshot snapshot() const;
++    // Executor thread, or any thread once run() has returned.
++    [[nodiscard]] EeDeadlineStats deadlineStats() const noexcept { return m_deadlineStats; }
+     void publishSnapshot();
+ 
+ private:
+@@ -387,6 +398,8 @@ private:
+     void applyPendingPreemption();
+     void processPendingEvents();
+     void processDueDeadlines();
++    [[nodiscard]] bool hasRunnableWork() const;
++    void syncClockToHost();
+     void processEvent(const EeEvent &event);
+     void finishEventWaiters(EeEventFlag &flag, bool interruptSafe);
+     [[nodiscard]] static bool eventCondition(uint32_t current, uint32_t requested, uint32_t mode);
+@@ -436,6 +449,11 @@ private:
+     // next deadline and kFastCheckpointCycles ahead; cleared when the deadline or the slice changes.
+     std::atomic<uint64_t> m_fastCheckCycle{0};
+     uint64_t m_deferredCycles = 0;
++    // Patch 0290: cycles taken back from m_eeCycle that the EE timers and the IOP had already received. accountCycles
++    // hands them nothing until this many cycles have gone by again, so their clock pauses but never goes back.
++    uint64_t m_clockCreditCycles = 0;
++    EeDeadlineStats m_deadlineStats{};
++    EeDeadlineStats m_reportedDeadlineStats{}; // at the last "[ee:plazos]" line
+     std::thread::id m_executorThread{};
+     std::atomic<bool> m_running{false};
+     std::atomic<bool> m_guestExecuting{false};
+diff --git a/ps2xRuntime/include/runtime/ps2_ab.h b/ps2xRuntime/include/runtime/ps2_ab.h
+index 550f260..575907e 100644
+--- a/ps2xRuntime/include/runtime/ps2_ab.h
++++ b/ps2xRuntime/include/runtime/ps2_ab.h
+@@ -115,4 +115,8 @@ uint64_t ps2EeThreadCycles();
+ // Patch 0243 (rendimiento-multinucleo T6, A/B test): with PS2X_VIF1_ASINC=1 the VIF1, the VU1 and the GIF run on a worker
+ // beside the EE while a race is on screen (runtime/ps2_intc_queue.h). A/B mode 191: everything on the EE, as before.
+ constexpr int kPs2AbVif1AsyncOff = 191;
++// Patch 0290: the EE scheduler sleeping until a deadline that is due by EE cycles but not yet by host time even with
++// guest work it could run (a queued interrupt handler, the thread that waited for it), as before; it stops moving
++// m_eeCycle back to real time when such work arrives (EeScheduler::syncClockToHost). 193: F1 06's game hook uses 192.
++constexpr int kPs2AbEeDeadlineSleep = 193;
+ 
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 885dfbd..1874dec 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -117,6 +117,24 @@ namespace
+         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
+     }
+ 
++    // The inverse, rounded up (patch 0290): a deadline that is not due by host time stays at least one cycle away.
++    uint64_t hostDurationToEeCycles(std::chrono::steady_clock::duration duration)
++    {
++        const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
++        const uint64_t wholeSeconds = ns / 1000000000ull;
++        const uint64_t remainingNs = ns % 1000000000ull;
++        return std::max<uint64_t>(1u, wholeSeconds * EeScheduler::kEeClockHz +
++                                          (remainingNs * EeScheduler::kEeClockHz + 999999999ull) / 1000000000ull);
++    }
++
++    // The invocations that behave like an interrupt: they enter on top of a thread or of a thread-level invocation, not
++    // on top of each other (patch 0112, see run()).
++    bool isInterruptLike(const GuestInvocation &invocation)
++    {
++        return invocation.kind == GuestInvocationKind::Interrupt || invocation.kind == GuestInvocationKind::Alarm ||
++               invocation.kind == GuestInvocationKind::GsCallback || invocation.kind == GuestInvocationKind::SifCommand;
++    }
++
+     // Patch 0090: the VBLANK period follows the video mode the game sets with sceGsResetGraph (ps2SetVideoModePal: PAL
+     // 50 Hz, otherwise 60 Hz, as before). F1 06 is PAL: its logic advances 1/50 s per frame and it draws at most one
+     // frame per VBLANK, so at 60 Hz the light scenes ran at up to 120 % of real time. PS2X_VBLANK_HZ=50/60 forces it.
+@@ -156,6 +174,12 @@ namespace
+     // in full before the EE goes idle (see run()).
+     uint64_t g_iopDebtCycles = 0u;
+ 
++    // Where accountCycles counts the wall time from: this guest-clock instant is this m_eeCycle. Unset (the epoch) until
++    // its first call after reset(): a second scheduler in the same process (the tests) starts from its own zero.
++    // Patch 0290: syncClockToHost moves it when it takes m_eeCycle back.
++    std::chrono::steady_clock::time_point g_clockHostStart{};
++    uint64_t g_clockCycleStart = 0u;
++
+     // Patch 0159 (fast loads): the guest clock. Every deadline (VBLANK, alarms, timers) and the wall-time catch-up of
+     // accountCycles are paced by guestNow(), the host clock plus g_clockAheadNs. While fast-forward is on
+     // (ps2SetFastForward), the EE does not wait for a deadline: the guest clock jumps to it, so the guest (EE, its
+@@ -260,6 +284,10 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     m_insideInterrupt = false;
+     m_pendingEeTimerInterrupts = 0u;
+     m_eeCycle = 0u;
++    m_clockCreditCycles = 0u;
++    m_deadlineStats = {};
++    m_reportedDeadlineStats = {};
++    g_clockHostStart = {};
+     m_sliceEndCycle = kDefaultTimeSliceCycles;
+     m_stopRequested.store(false, std::memory_order_release);
+     m_checkpointPending.store(false, std::memory_order_release);
+@@ -440,19 +468,12 @@ void EeScheduler::run()
+         // answers, and that answer is a SIF command, so the intro hung ("cid 1 sin respuesta").
+         if (!m_pendingInvocations.empty() && !running->invocations.empty())
+         {
+-            const auto interruptLike = [](GuestInvocationKind kind)
+-            {
+-                return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm ||
+-                       kind == GuestInvocationKind::GsCallback || kind == GuestInvocationKind::SifCommand;
+-            };
+-            const bool insideInterruptLike = std::any_of(running->invocations.begin(), running->invocations.end(),
+-                                                         [&](const GuestInvocation &invocation)
+-                                                         { return interruptLike(invocation.kind); });
++            const bool insideInterruptLike =
++                std::any_of(running->invocations.begin(), running->invocations.end(), isInterruptLike);
+             if (!insideInterruptLike)
+             {
+-                const auto pending = std::find_if(m_pendingInvocations.begin(), m_pendingInvocations.end(),
+-                                                  [&](const GuestInvocation &invocation)
+-                                                  { return interruptLike(invocation.kind); });
++                const auto pending =
++                    std::find_if(m_pendingInvocations.begin(), m_pendingInvocations.end(), isInterruptLike);
+                 if (pending != m_pendingInvocations.end())
+                 {
+                     GuestInvocation invocation = std::move(*pending);
+@@ -761,7 +782,7 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+ {
+     m_eeCycle += std::max<uint64_t>(1u, cycles);
+     // Patch 0089: plus the cycles checkpointDue's fast path added to m_eeCycle without the timers and the IOP.
+-    const uint64_t elapsed = std::max<uint64_t>(1u, cycles) + m_deferredCycles;
++    uint64_t elapsed = std::max<uint64_t>(1u, cycles) + m_deferredCycles;
+     m_deferredCycles = 0u;
+ 
+     // Guest cycles only count executed EE instructions, but host work that real hardware does in
+@@ -772,24 +793,22 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+     uint64_t catchUp = 0u;
+     bool report = false;
+     {
+-        static std::chrono::steady_clock::time_point s_hostStart{};
+-        static uint64_t s_cycleStart = 0u;
+         static uint32_t s_callsSinceCheck = 0u;
+         static std::chrono::steady_clock::time_point s_reportStart{};
+-        if (s_hostStart == std::chrono::steady_clock::time_point{})
++        if (g_clockHostStart == std::chrono::steady_clock::time_point{})
+         {
+-            s_hostStart = guestNow();
++            g_clockHostStart = guestNow();
+             s_reportStart = std::chrono::steady_clock::now();
+-            s_cycleStart = m_eeCycle;
++            g_clockCycleStart = m_eeCycle;
+         }
+         else if (++s_callsSinceCheck >= 64u)
+         {
+             s_callsSinceCheck = 0u;
+             const auto now = std::chrono::steady_clock::now();
+-            const auto hostElapsed = guestNow() - s_hostStart; // patch 0159: the guest clock
++            const auto hostElapsed = guestNow() - g_clockHostStart; // patch 0159: the guest clock
+             const uint64_t hostMicros = static_cast<uint64_t>(
+                 std::chrono::duration_cast<std::chrono::microseconds>(hostElapsed).count());
+-            const uint64_t hostCycle = s_cycleStart + microsecondsToEeCycles(hostMicros);
++            const uint64_t hostCycle = g_clockCycleStart + microsecondsToEeCycles(hostMicros);
+             if (hostCycle > m_eeCycle)
+             {
+                 catchUp = hostCycle - m_eeCycle;
+@@ -803,7 +822,19 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+         }
+     }
+ 
+-    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed + catchUp);
++    // Patch 0290: the timers and the IOP already had the cycles syncClockToHost took back from m_eeCycle.
++    if (m_clockCreditCycles != 0u)
++    {
++        const uint64_t executed = std::min(m_clockCreditCycles, elapsed);
++        elapsed -= executed;
++        m_clockCreditCycles -= executed;
++        const uint64_t waited = std::min(m_clockCreditCycles, catchUp);
++        catchUp -= waited;
++        m_clockCreditCycles -= waited;
++    }
++
++    if (elapsed + catchUp != 0u) // 0 would only flush the timers' pending cycles
++        m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed + catchUp);
+ 
+     // The IOP gets the wall-time catch-up too, spread over the following calls (at most about 2 ms of it per call; the
+     // rest before the EE goes idle, see run()).
+@@ -880,7 +911,7 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+         {
+             iopDue = g_ps2AbMode.load(std::memory_order_relaxed) == 4;
+         }
+-        if (iopDue)
++        if (iopDue && g_iopBatchCycles != 0u)
+         {
+             const uint64_t batch = g_iopBatchCycles;
+             g_iopBatchCycles = 0u;
+@@ -914,6 +945,18 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+             s_iopReportStart = now;
+             g_iopGivenCycles = 0u;
+             s_iopDropped = 0u;
++            // Patch 0290, since the last line: host time asleep until a deadline with guest work that could run, and
++            // how many times (0 except in A/B mode 193: it is the stall); times the EE clock went back to real time
++            // instead, and by how much.
++            const EeDeadlineStats &stats = m_deadlineStats;
++            const EeDeadlineStats &last = m_reportedDeadlineStats;
++            std::fprintf(stderr, "[ee:plazos] t=%.1f dormidoConTrabajo=%.1fms veces=%llu rebobinados=%llu rebobinado=%.1fms\n",
++                         ps2LogSeconds(), static_cast<double>(stats.sleptWithWorkNs - last.sleptWithWorkNs) / 1e6,
++                         static_cast<unsigned long long>(stats.sleepsWithWork - last.sleepsWithWork),
++                         static_cast<unsigned long long>(stats.clockRewinds - last.clockRewinds),
++                         1000.0 * static_cast<double>(stats.rewoundCycles - last.rewoundCycles) /
++                             static_cast<double>(EeScheduler::kEeClockHz));
++            m_reportedDeadlineStats = m_deadlineStats;
+         }
+     }
+     if (m_pendingEeTimerInterrupts != 0u)
+@@ -2329,7 +2372,10 @@ void EeScheduler::processPendingEvents()
+     // DMA completions and hardware INTC causes (VIF 'i' bits) queued since the last guest store: deliver them now,
+     // so a guest loop that only reads (waiting for that interrupt) sees it.
+     if (ps2TakeDmacCausePending())
++    {
++        syncClockToHost(); // patch 0290
+         m_runtime.drainCompletedDmacHandlers(m_rdram);
++    }
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
+     for (uint32_t timer = 0u; timer < 4u; ++timer)
+@@ -2351,6 +2397,8 @@ void EeScheduler::processPendingEvents()
+         std::lock_guard lock(m_eventMutex);
+         pending.swap(m_events);
+     }
++    if (!pending.empty())
++        syncClockToHost(); // patch 0290
+     for (const EeEvent &event : pending)
+     {
+         processEvent(event);
+@@ -2366,6 +2414,76 @@ void EeScheduler::processPendingEvents()
+     applyPendingPreemption();
+ }
+ 
++// Patch 0290: whether the guest has something to run other than the code the current thread was already running (which
++// may be a loop waiting for an interrupt or for the VBLANK: that one sleeps in processDueDeadlines, as always).
++bool EeScheduler::hasRunnableWork() const
++{
++    if (ps2DmacCausePending() || m_pendingEeTimerInterrupts != 0u)
++        return true;
++    const GuestThread *running = currentThread();
++    if (running == nullptr)
++        return !m_pendingInvocations.empty() || hasReadyAtOrAbovePriority(kPriorityCount - 1);
++    // A thread of higher priority became ready. Not the round robin of a time slice: two waiting loops would never sleep.
++    if (m_rescheduleRequested && !m_timeSliceExpired)
++        return true;
++    if (running->invocations.empty())
++        return !m_pendingInvocations.empty();
++    // A handler half run (run() moves it to the thread before its first dispatch) or one that can enter now. A
++    // thread-level callback queued behind another one cannot, so it does not count.
++    return std::any_of(running->invocations.begin(), running->invocations.end(), isInterruptLike) ||
++           std::any_of(m_pendingInvocations.begin(), m_pendingInvocations.end(), isInterruptLike);
++}
++
++// Patch 0290 (F1 05, late pictures since the VIF1/VU1/GIF worker): takes m_eeCycle back to real time when it ran ahead.
++// The cycles are an estimate of the executed code, and a loop that waits for an interrupt (F1 05: 0x2CF830, for the
++// interrupts of a VIF1 list after its first 'i' bit stall; the game hook waits for the worker only until that one)
++// burns those left until the VBLANK much sooner than real time does. The VBLANK was then due by cycles but not by host
++// time, and the scheduler slept until it: the interrupt woke it, but its handler, only queued by then,
++// and the game code that waited for it stayed behind the same due deadline until the VBLANK, and the picture was late.
++// Letting only the handler run would not do: the game would stop again at its next checkpoint. So when work arrives,
++// m_eeCycle goes back to where the next VBLANK says real time is (its deadline has the same instant in cycles and in
++// host time) and the guest has the rest of the period, as on the console. A loop that finds nothing burns it again and
++// sleeps, so there is no busy loop, and the VBLANK still needs its host time: never early.
++// The guest cannot read m_eeCycle. The EE timers and the IOP keep what they received (m_clockCreditCycles), so T0-T3
++// pause until real time reaches them instead of going back; they are never further ahead than before this patch. COP0
++// Count does not come from this clock. Not during fast-forward (patch 0159), where the guest clock jumps.
++void EeScheduler::syncClockToHost()
++{
++    if (fastForward() || g_ps2AbMode.load(std::memory_order_relaxed) == kPs2AbEeDeadlineSleep)
++        return;
++    std::lock_guard lock(m_eventMutex);
++    const auto vblank = std::find_if(m_deadlines.begin(), m_deadlines.end(), [](const ScheduledEvent &item)
++                                     { return item.event.type == EeEventType::VBlankStart; });
++    if (vblank == m_deadlines.end())
++        return;
++    const auto now = guestNow();
++    uint64_t realCycle = m_eeCycle;
++    if (vblank->hostDeadline > now)
++    {
++        const uint64_t toGo = hostDurationToEeCycles(vblank->hostDeadline - now);
++        realCycle = std::min(realCycle, vblank->deadlineCycle > toGo ? vblank->deadlineCycle - toGo : 0u);
++    }
++    // An alarm set while m_eeCycle trailed real time may still be due by cycles before its host time: nothing could run
++    // until then. Its host time decides.
++    for (ScheduledEvent &item : m_deadlines)
++    {
++        if (item.deadlineCycle <= realCycle && item.hostDeadline > now)
++            item.deadlineCycle = realCycle + hostDurationToEeCycles(item.hostDeadline - now);
++    }
++    if (realCycle < m_eeCycle)
++    {
++        const uint64_t ahead = m_eeCycle - realCycle;
++        m_eeCycle = realCycle;
++        m_clockCreditCycles += ahead;
++        m_sliceEndCycle = m_sliceEndCycle > ahead ? m_sliceEndCycle - ahead : 0u; // the same slice left
++        g_clockHostStart = now;
++        g_clockCycleStart = realCycle;
++        ++m_deadlineStats.clockRewinds;
++        m_deadlineStats.rewoundCycles += ahead;
++    }
++    updateNextDeadline();
++}
++
+ void EeScheduler::processDueDeadlines()
+ {
+     for (;;)
+@@ -2395,9 +2513,26 @@ void EeScheduler::processDueDeadlines()
+                 jumpGuestClockTo(pacingDeadline); // patch 0159
+             else if (now < pacingDeadline)
+             {
++                // Patch 0290: not with guest work to run. (With an event queued the wait returns at once.)
++                const bool workWaits = m_events.empty() && hasRunnableWork();
++                if (workWaits && !fastForward() &&
++                    g_ps2AbMode.load(std::memory_order_relaxed) != kPs2AbEeDeadlineSleep)
++                {
++                    lock.unlock();
++                    syncClockToHost();
++                    return;
++                }
++                const auto sleepStart = std::chrono::steady_clock::now();
+                 m_eventCv.wait_until(lock, hostTimeOf(pacingDeadline), [this]()
+                                      { return !m_events.empty() ||
+                                               m_stopRequested.load(std::memory_order_acquire); });
++                if (workWaits)
++                {
++                    ++m_deadlineStats.sleepsWithWork;
++                    m_deadlineStats.sleptWithWorkNs += static_cast<uint64_t>(
++                        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sleepStart)
++                            .count());
++                }
+                 if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+                 {
+                     updateNextDeadline();
+@@ -2596,8 +2731,10 @@ void EeScheduler::waitForEvent()
+     {
+         return;
+     }
+-    const uint64_t timerCycles = m_runtime.memory().cyclesUntilNextEeTimerInterrupt();
++    uint64_t timerCycles = m_runtime.memory().cyclesUntilNextEeTimerInterrupt();
+     const bool hasTimerDeadline = timerCycles != std::numeric_limits<uint64_t>::max();
++    if (hasTimerDeadline)
++        timerCycles += m_clockCreditCycles; // patch 0290: the timers wait for these first
+     if (m_deadlines.empty() && !hasTimerDeadline)
+     {
+         m_eventCv.wait(lock, [this]()
+diff --git a/ps2xTest/src/ps2_runtime_interrupt_tests.cpp b/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
+index 4261bfa..3922c38 100644
+--- a/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
++++ b/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
+@@ -2,19 +2,31 @@
+ #include "ps2_runtime.h"
+ #include "ps2_syscalls.h"
+ #include "runtime/ee_scheduler.h"
++#include "runtime/ps2_ab.h"
++#include "runtime/ps2_intc_queue.h"
+ 
+ #include <atomic>
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
+ #include <exception>
++#include <functional>
++#include <memory>
++#include <string>
+ #include <string_view>
+ #include <thread>
+ #include <utility>
+ #include <vector>
+ 
++#if defined(_WIN32)
++extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int period);
++extern "C" __declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned int period);
++#endif
++
+ using namespace ps2_syscalls;
+ 
++uint32_t ps2VBlankPeriodUs(); // EeScheduler.cpp
++
+ namespace
+ {
+     constexpr int KE_OK = 0;
+@@ -373,6 +385,340 @@ namespace
+         ctx->pc = 0u;
+         runtime->requestStop();
+     }
++
++    // Patch 0290: a guest loop that waits for an interrupt burns the EE cycles of a whole VBLANK period (PAL, 20 ms)
++    // much sooner than 20 ms, so the VBLANK is due by cycles and not by host time while a device interrupt arrives.
++    using HostClock = std::chrono::steady_clock;
++    constexpr uint32_t kDeadlineMainPc = 0x00160600u;
++    constexpr uint32_t kDeadlineLoopPc = 0x00160610u;
++    constexpr uint32_t kDeadlineDmacPc = 0x00160620u;
++    constexpr uint32_t kDeadlineVBlankPc = 0x00160630u;
++    constexpr uint32_t kDeadlineVBlankEndPc = 0x00160640u;
++    constexpr uint32_t kDeadlineAlarmPc = 0x00160650u;
++    constexpr uint32_t kDeadlineWaiterPc = 0x00160660u;
++    constexpr uint32_t kDeadlineWaiterResumePc = 0x00160670u;
++    constexpr uint32_t kVif1DmacCause = 1u;
++    constexpr auto kPalPeriod = std::chrono::milliseconds(20);
++    constexpr uint64_t kPalPeriodCycles = EeScheduler::kEeClockHz / 50u;
++    constexpr uint32_t kTimerTicksPerMs = 576u; // 147.456 MHz / 256
++
++    // The scenarios time waits of a few milliseconds: with the 1 ms host timer of the game, not Windows' default of 15.6.
++    struct HostTimer1Ms
++    {
++#if defined(_WIN32)
++        HostTimer1Ms() { timeBeginPeriod(1u); }
++        ~HostTimer1Ms() { timeEndPeriod(1u); }
++#endif
++    };
++
++    struct DeadlineProbe
++    {
++        // The scenario.
++        int stopAfterVBlanks = 1;
++        uint64_t workCycles = 0u; // guest work the loop does once the DMAC handler has run
++        // A VIF1 list starts with the scenario and its DMA ends when this returns (on the VIF1 worker). Empty: no list.
++        std::function<void()> untilDmaEnds;
++        bool kickAgain = false; // the DMAC handler starts the next list
++        bool higherPriorityWaiter = false;
++        bool readTimer = false;
++        std::vector<uint16_t> alarmTicks;
++
++        // Shared with the VIF1 worker.
++        std::atomic<uint64_t> polls{0u};
++        std::atomic<bool> finished{false};
++
++        // EE thread only (read after run()).
++        HostClock::time_point start{};
++        std::vector<HostClock::time_point> dmacAt;
++        std::vector<HostClock::time_point> vblankAt;
++        std::vector<HostClock::time_point> alarmAt;
++        HostClock::time_point waiterAt{};
++        HostClock::time_point workEndAt{};
++        std::vector<int> trace; // 1 VBLANK start, 2 VBLANK end, 100 + ticks: an alarm
++        uint64_t workDone = 0u;
++        int semaphore = 0;
++        HostClock::time_point timerStart{};
++        uint32_t timerLast = 0u;
++        uint64_t timerTicks = 0u;
++        bool timerWentBack = false;
++        EeDeadlineStats stats{};
++    };
++    std::unique_ptr<DeadlineProbe> g_deadline;
++    PS2Runtime *g_deadlineRuntime = nullptr;
++    Ps2AsyncWorker *g_deadlineWorker = nullptr;
++
++    // As the runtime does (ps2_runtime.cpp, setJobDone): a job that queued a DMA end wakes the scheduler.
++    void deadlineJobDone()
++    {
++        if (ps2DmacCausePending())
++        {
++            g_deadlineRuntime->eeScheduler().postEvent(EeEvent{EeEventType::Dmac});
++        }
++    }
++
++    // EE thread: D1 starts a list of one quadword of NOPs. The job before it on the worker decides when it ends.
++    void kickVif1List(PS2Runtime *runtime)
++    {
++        constexpr uint32_t kVif1Channel = 0x10009000u;
++        PS2Memory &memory = runtime->memory();
++        memory.writeIORegister(kVif1Channel + 0x10u, 0x00030000u);
++        memory.writeIORegister(kVif1Channel + 0x20u, 1u);
++        // The first write of a register waits for the whole worker (it inserts its key): not after posting the wait.
++        memory.writeIORegister(kVif1Channel, 0u);
++        g_deadlineWorker->post(g_deadline->untilDmaEnds, "prueba");
++        memory.writeIORegister(kVif1Channel, 0x100u);
++    }
++
++    void readDeadlineTimer(PS2Runtime *runtime)
++    {
++        const uint32_t count = runtime->memory().readIORegister(kTimer2Count) & 0xFFFFu;
++        const uint32_t step = (count - g_deadline->timerLast) & 0xFFFFu;
++        if (step >= 0x8000u)
++        {
++            g_deadline->timerWentBack = true;
++        }
++        g_deadline->timerTicks += step;
++        g_deadline->timerLast = count;
++    }
++
++    void deadlineDmacHandler(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        g_deadline->dmacAt.push_back(HostClock::now());
++        if (g_deadline->semaphore != 0)
++        {
++            runtime->eeScheduler().signalSemaphore(g_deadline->semaphore, true);
++        }
++        if (g_deadline->kickAgain)
++        {
++            kickVif1List(runtime);
++        }
++        ctx->pc = 0u;
++    }
++
++    void deadlineVBlankHandler(uint8_t *, R5900Context *ctx, PS2Runtime *)
++    {
++        g_deadline->vblankAt.push_back(HostClock::now());
++        g_deadline->trace.push_back(1);
++        ctx->pc = 0u;
++    }
++
++    void deadlineVBlankEndHandler(uint8_t *, R5900Context *ctx, PS2Runtime *)
++    {
++        g_deadline->trace.push_back(2);
++        ctx->pc = 0u;
++    }
++
++    void deadlineAlarmHandler(uint8_t *, R5900Context *ctx, PS2Runtime *)
++    {
++        g_deadline->alarmAt.push_back(HostClock::now());
++        g_deadline->trace.push_back(100 + getRegS32(*ctx, 5));
++        ctx->pc = 0u;
++    }
++
++    void deadlineWaiter(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        ctx->pc = kDeadlineWaiterResumePc;
++        runtime->eeScheduler().waitSemaphore(g_deadline->semaphore);
++    }
++
++    void deadlineWaiterResume(uint8_t *, R5900Context *ctx, PS2Runtime *)
++    {
++        g_deadline->waiterAt = HostClock::now();
++        ctx->pc = 0u;
++    }
++
++    void deadlineMain(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        DeadlineProbe &probe = *g_deadline;
++        EeScheduler &scheduler = runtime->eeScheduler();
++        scheduler.addIrqHandler(true, kVif1DmacCause, kDeadlineDmacPc, true, 0u, 0u, 0u);
++        scheduler.addIrqHandler(false, 2u, kDeadlineVBlankPc, true, 0u, 0u, 0u);
++        scheduler.addIrqHandler(false, 3u, kDeadlineVBlankEndPc, true, 0u, 0u, 0u);
++        for (const uint16_t ticks : probe.alarmTicks)
++        {
++            scheduler.setAlarm(ticks, kDeadlineAlarmPc, 0u, 0u, 0u);
++        }
++        if (probe.readTimer)
++        {
++            PS2Memory &memory = runtime->memory();
++            memory.writeIORegister(kTimer2Count, 0u);
++            memory.writeIORegister(kTimer2Mode, kTimerModeBusClockDiv256 | kTimerModeCue);
++            probe.timerStart = HostClock::now();
++        }
++        if (probe.untilDmaEnds)
++        {
++            kickVif1List(runtime);
++        }
++        ctx->pc = kDeadlineLoopPc;
++        if (probe.higherPriorityWaiter)
++        {
++            probe.semaphore = scheduler.createSemaphore(0, 1, 0u, 0u);
++            int oldPriority = 0;
++            scheduler.changePriority(EeScheduler::kMainThreadId, 64, false, oldPriority);
++            EeThreadCreateParams waiter{};
++            waiter.entry = kDeadlineWaiterPc;
++            waiter.stack = 0x1C000u;
++            waiter.stackSize = 0x1000u;
++            waiter.priority = 10;
++            scheduler.startThread(scheduler.createThread(waiter), 0u, *ctx, false);
++        }
++    }
++
++    // As the translated loops: a checkpoint on every backward branch, and the thread given back when one is due.
++    void deadlineLoop(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        DeadlineProbe &probe = *g_deadline;
++        EeScheduler &scheduler = runtime->eeScheduler();
++        for (;;)
++        {
++            if (probe.vblankAt.size() >= static_cast<size_t>(probe.stopAfterVBlanks))
++            {
++                if (probe.readTimer)
++                {
++                    readDeadlineTimer(runtime);
++                }
++                ctx->pc = 0u;
++                runtime->requestStop();
++                return;
++            }
++            if (!probe.dmacAt.empty() && probe.workDone < probe.workCycles)
++            {
++                probe.workDone += EeScheduler::kGeneratedCheckpointCycles;
++                if (probe.workDone >= probe.workCycles)
++                {
++                    probe.workEndAt = HostClock::now();
++                }
++            }
++            else
++            {
++                const uint64_t polls = probe.polls.load(std::memory_order_relaxed) + 1u;
++                probe.polls.store(polls, std::memory_order_relaxed);
++                if (probe.readTimer && (polls & 63u) == 0u)
++                {
++                    readDeadlineTimer(runtime);
++                }
++            }
++            if (scheduler.checkpointDue())
++            {
++                ctx->pc = kDeadlineLoopPc;
++                throw EeDispatcherTransfer{};
++            }
++        }
++    }
++
++    // For untilDmaEnds: until the loop has not advanced for 1 ms, that is, the scheduler sleeps with the VBLANK due by
++    // cycles. Spinning, here and below: a sleep of the host may take longer than the VBLANK period.
++    void waitUntilLoopSleeps()
++    {
++        uint64_t last = 0u;
++        auto since = HostClock::now();
++        const auto giveUp = since + std::chrono::seconds(1);
++        while (!g_deadline->finished.load(std::memory_order_acquire) && HostClock::now() < giveUp)
++        {
++            const uint64_t polls = g_deadline->polls.load(std::memory_order_relaxed);
++            const auto now = HostClock::now();
++            if (polls != last || polls == 0u)
++            {
++                last = polls;
++                since = now;
++            }
++            else if (now - since > std::chrono::milliseconds(1))
++            {
++                return;
++            }
++            std::this_thread::yield();
++        }
++    }
++
++    // For untilDmaEnds: until the loop has burnt this many cycles.
++    void waitUntilLoopCycles(uint64_t cycles)
++    {
++        const auto giveUp = HostClock::now() + std::chrono::seconds(1);
++        while (!g_deadline->finished.load(std::memory_order_acquire) && HostClock::now() < giveUp &&
++               g_deadline->polls.load(std::memory_order_relaxed) * EeScheduler::kGeneratedCheckpointCycles < cycles)
++        {
++            std::this_thread::yield();
++        }
++    }
++
++    // Runs the scenario in g_deadline at PAL with the given A/B mode. False if the scheduler had to be stopped after 3 s.
++    bool runDeadlineScenario(int abMode)
++    {
++        const HostTimer1Ms hostTimer;
++        TestEnv env;
++        if (!env.runtime.memory().initialize())
++        {
++            return false;
++        }
++        env.runtime.registerFunction(kDeadlineMainPc, deadlineMain);
++        env.runtime.registerFunction(kDeadlineLoopPc, deadlineLoop);
++        env.runtime.registerFunction(kDeadlineDmacPc, deadlineDmacHandler);
++        env.runtime.registerFunction(kDeadlineVBlankPc, deadlineVBlankHandler);
++        env.runtime.registerFunction(kDeadlineVBlankEndPc, deadlineVBlankEndHandler);
++        env.runtime.registerFunction(kDeadlineAlarmPc, deadlineAlarmHandler);
++        env.runtime.registerFunction(kDeadlineWaiterPc, deadlineWaiter);
++        env.runtime.registerFunction(kDeadlineWaiterResumePc, deadlineWaiterResume);
++
++        Ps2AsyncWorker worker("prueba");
++        worker.setJobDone(deadlineJobDone);
++        g_deadlineRuntime = &env.runtime;
++        g_deadlineWorker = &worker;
++        env.runtime.memory().setAsyncWorker(&worker);
++        env.runtime.memory().setAsyncAllowed(true);
++        ps2TakeDmacCausePending(); // the flag is global: an earlier test may have left it set
++
++        const bool wasPal = ps2VBlankPeriodUs() == 20000u;
++        const int previousMode = g_ps2AbMode.exchange(abMode);
++        ps2SetVideoModePal(true);
++
++        R5900Context mainContext{};
++        mainContext.pc = kDeadlineMainPc;
++        EeScheduler &scheduler = env.runtime.eeScheduler();
++        g_deadline->start = HostClock::now();
++        scheduler.reset(env.rdram.data(), mainContext);
++
++        std::atomic<bool> timedOut{false};
++        std::thread watchdog([&]()
++        {
++            if (!waitUntil([]() { return g_deadline->finished.load(std::memory_order_acquire); },
++                           std::chrono::milliseconds(3000)))
++            {
++                timedOut.store(true);
++                env.runtime.requestStop();
++            }
++        });
++        bool threw = false;
++        try
++        {
++            scheduler.run();
++        }
++        catch (...)
++        {
++            threw = true;
++        }
++        g_deadline->finished.store(true, std::memory_order_release);
++        watchdog.join();
++        g_deadline->stats = scheduler.deadlineStats();
++        worker.sync("prueba");
++        env.runtime.memory().setAsyncWorker(nullptr);
++        ps2TakeDmacCausePending();
++
++        ps2SetVideoModePal(wasPal);
++        g_ps2AbMode.store(previousMode);
++        return !timedOut.load() && !threw;
++    }
++
++    double msBetween(HostClock::time_point from, HostClock::time_point to)
++    {
++        return std::chrono::duration<double, std::milli>(to - from).count();
++    }
++
++    // The host may take the test off the CPU for some milliseconds: a scenario that only bounds how late something
++    // happens gets three tries. (The old scheduler fails all of them: it is late by design, not by chance.)
++    bool anyOfThree(const std::function<bool()> &attempt)
++    {
++        return attempt() || attempt() || attempt();
++    }
+ }
+ 
+ void register_ps2_runtime_interrupt_tests()
+@@ -706,6 +1052,178 @@ void register_ps2_runtime_interrupt_tests()
+                      "the Timer2 handler should hand the semaphore directly to the waiter");
+         });
+ 
++        // Patch 0290: the VBLANK due by EE cycles before its host time (see DeadlineProbe).
++        tc.Run("a DMA end while the VBLANK is due only by cycles runs its handler and the threads behind it at once",
++               [](TestCase &t)
++        {
++            std::string seen;
++            const bool prompt = anyOfThree([&]()
++            {
++                g_deadline = std::make_unique<DeadlineProbe>();
++                g_deadline->higherPriorityWaiter = true;
++                g_deadline->workCycles = kPalPeriodCycles / 10u;
++                g_deadline->untilDmaEnds = waitUntilLoopSleeps;
++                const bool ended = runDeadlineScenario(0);
++                const DeadlineProbe &probe = *g_deadline;
++                if (!ended || probe.dmacAt.empty() || probe.vblankAt.empty() || probe.waiterAt == HostClock::time_point{} ||
++                    probe.workEndAt == HostClock::time_point{})
++                {
++                    seen += " [incomplete]";
++                    return false;
++                }
++                const auto vblank = probe.vblankAt.front();
++                const double handler = msBetween(probe.dmacAt.front(), vblank);
++                const double waiter = msBetween(probe.waiterAt, vblank);
++                const double work = msBetween(probe.workEndAt, vblank);
++                seen += " [handler " + std::to_string(handler) + ", waiter " + std::to_string(waiter) + ", loop " +
++                        std::to_string(work) + " ms before the VBLANK]";
++                return handler > 5.0 && waiter > 5.0 && work > 5.0;
++            });
++            t.IsTrue(prompt, "the handler, the thread it wakes and the interrupted code should run well before the VBLANK:" +
++                                 seen);
++        });
++
++        tc.Run("a DMA end just before the VBLANK is due by cycles leaves the guest the real time that is left",
++               [](TestCase &t)
++        {
++            std::string seen;
++            const bool prompt = anyOfThree([&]()
++            {
++                g_deadline = std::make_unique<DeadlineProbe>();
++                g_deadline->untilDmaEnds = []() { waitUntilLoopCycles(kPalPeriodCycles * 8u / 10u); };
++                g_deadline->workCycles = kPalPeriodCycles * 4u / 10u; // does not fit in the 20 % of cycles left
++                const bool ended = runDeadlineScenario(0);
++                const DeadlineProbe &probe = *g_deadline;
++                if (!ended || probe.vblankAt.empty() || probe.workEndAt == HostClock::time_point{})
++                {
++                    seen += " [incomplete]";
++                    return false;
++                }
++                const double work = msBetween(probe.workEndAt, probe.vblankAt.front());
++                seen += " [" + std::to_string(work) + " ms before the VBLANK]";
++                return work > 2.0;
++            });
++            t.IsTrue(prompt, "the work after the interrupt should end before the VBLANK:" + seen);
++        });
++
++        tc.Run("A/B mode 193 keeps the sleep with a handler pending and counts it", [](TestCase &t)
++        {
++            std::string seen;
++            const bool counted = anyOfThree([&]()
++            {
++                g_deadline = std::make_unique<DeadlineProbe>();
++                g_deadline->untilDmaEnds = waitUntilLoopSleeps;
++                if (!runDeadlineScenario(kPs2AbEeDeadlineSleep) || g_deadline->dmacAt.empty() ||
++                    g_deadline->vblankAt.empty())
++                {
++                    seen += " [incomplete]";
++                    return false;
++                }
++                const EeDeadlineStats &stats = g_deadline->stats;
++                const double early = msBetween(g_deadline->dmacAt.front(), g_deadline->vblankAt.front());
++                seen += " [handler " + std::to_string(early) + " ms before the VBLANK, " +
++                        std::to_string(stats.sleepsWithWork) + " sleeps, " +
++                        std::to_string(static_cast<double>(stats.sleptWithWorkNs) / 1e6) + " ms, " +
++                        std::to_string(stats.clockRewinds) + " rewinds]";
++                return early < 2.0 && stats.sleepsWithWork >= 1u && stats.sleptWithWorkNs > 5000000u &&
++                       stats.clockRewinds == 0u;
++            });
++            t.IsTrue(counted, "the old behaviour should be late and report the time asleep with work:" + seen);
++
++            g_deadline = std::make_unique<DeadlineProbe>();
++            g_deadline->untilDmaEnds = waitUntilLoopSleeps;
++            t.IsTrue(runDeadlineScenario(0), "the scenario should end in mode 0");
++            t.Equals(g_deadline->stats.sleepsWithWork, 0ull, "mode 0 should never sleep with work to run");
++            t.IsTrue(g_deadline->stats.clockRewinds >= 1u, "mode 0 should take the clock back instead");
++        });
++
++        tc.Run("a loop with nothing pending sleeps until the VBLANK", [](TestCase &t)
++        {
++            g_deadline = std::make_unique<DeadlineProbe>();
++            t.IsTrue(runDeadlineScenario(0), "the scenario should end");
++            t.Equals(g_deadline->vblankAt.size(), static_cast<size_t>(1u), "one VBLANK");
++            if (!g_deadline->vblankAt.empty())
++            {
++                t.IsTrue(g_deadline->vblankAt.front() - g_deadline->start >= kPalPeriod, "the VBLANK is not early");
++            }
++            t.IsTrue(g_deadline->polls.load() * EeScheduler::kGeneratedCheckpointCycles <= kPalPeriodCycles * 11u / 10u,
++                     "the loop should run at most the cycles of one VBLANK period and sleep the rest of it");
++            t.Equals(g_deadline->stats.sleepsWithWork, 0ull, "no work was waiting");
++            t.Equals(g_deadline->stats.clockRewinds, 0ull, "nothing to take the clock back for");
++        });
++
++        tc.Run("DMA ends all the time neither bring the VBLANK forward nor delay it, and the EE timers keep real time",
++               [](TestCase &t)
++        {
++            constexpr int kVBlanks = 3;
++            std::string seen;
++            bool early = false;
++            bool timerWentBack = false;
++            bool timerFast = false;
++            const bool onTime = anyOfThree([&]()
++            {
++                g_deadline = std::make_unique<DeadlineProbe>();
++                g_deadline->stopAfterVBlanks = kVBlanks;
++                g_deadline->readTimer = true;
++                g_deadline->kickAgain = true;
++                g_deadline->untilDmaEnds = []()
++                {
++                    const auto start = HostClock::now();
++                    while (HostClock::now() - start < std::chrono::milliseconds(1))
++                    {
++                        std::this_thread::yield();
++                    }
++                };
++                const bool ended = runDeadlineScenario(0);
++                const DeadlineProbe &probe = *g_deadline;
++                if (!ended || probe.vblankAt.size() != static_cast<size_t>(kVBlanks))
++                {
++                    seen += " [incomplete]";
++                    return false;
++                }
++                for (int i = 0; i < kVBlanks; ++i)
++                {
++                    early = early || probe.vblankAt[i] - probe.start < kPalPeriod * (i + 1);
++                }
++                const double lastMs = msBetween(probe.start, probe.vblankAt.back());
++                const double timerMs = static_cast<double>(probe.timerTicks) / kTimerTicksPerMs;
++                const double realMs = msBetween(probe.timerStart, probe.vblankAt.back());
++                timerWentBack = timerWentBack || probe.timerWentBack;
++                // At most one VBLANK period ahead of real time, as always.
++                timerFast = timerFast || timerMs > realMs + 25.0;
++                seen += " [last VBLANK at " + std::to_string(lastMs) + " ms, timer " + std::to_string(timerMs) + " of " +
++                        std::to_string(realMs) + " ms]";
++                return lastMs < 60.0 + 5.0 && timerMs > 60.0 - 3.0;
++            });
++            t.IsFalse(early, "no VBLANK before its host time:" + seen);
++            t.IsFalse(timerWentBack, "an EE timer the game reads never goes back");
++            t.IsFalse(timerFast, "the EE timers do not gain time on every interrupt:" + seen);
++            t.IsTrue(onTime, "the VBLANKs keep their real-time period and the timers do not fall behind:" + seen);
++        });
++
++        tc.Run("alarms and VBLANK keep their order and host times when a DMA end takes the clock back", [](TestCase &t)
++        {
++            g_deadline = std::make_unique<DeadlineProbe>();
++            g_deadline->stopAfterVBlanks = 2;
++            g_deadline->alarmTicks = {470u, 78u, 156u}; // 30, 5 and 10 ms
++            g_deadline->untilDmaEnds = waitUntilLoopSleeps;
++            t.IsTrue(runDeadlineScenario(0), "the scenario should end");
++            // The VBLANK end is 0.5 ms after its start: when the host wakes the scheduler later than that, both are
++            // delivered before the loop sees the last VBLANK and stops. Then one more end closes the trace.
++            std::vector<int> expected{178, 256, 1, 2, 570, 1};
++            if (g_deadline->trace.size() == expected.size() + 1u)
++                expected.push_back(2);
++            std::string seen;
++            for (const int step : g_deadline->trace)
++                seen += " " + std::to_string(step);
++            t.IsTrue(g_deadline->trace == expected, "5 ms, 10 ms, VBLANK start and end, 30 ms, VBLANK start:" + seen);
++            const double alarmMs[] = {78 * 0.064, 156 * 0.064, 470 * 0.064};
++            for (size_t i = 0; i < g_deadline->alarmAt.size() && i < 3u; ++i)
++            {
++                t.IsTrue(msBetween(g_deadline->start, g_deadline->alarmAt[i]) >= alarmMs[i], "no alarm before its host time");
++            }
++        });
++
+         tc.Run("scheduler stop wakes an idle VSync wait without a timeout", [](TestCase &t)
+         {
+             TestEnv env;

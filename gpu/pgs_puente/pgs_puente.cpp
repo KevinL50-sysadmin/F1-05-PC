@@ -212,6 +212,8 @@ namespace
         info.crtc_offsets = (scanout_flags & PGS_SCANOUT_CRTC_OFFSETS) != 0u;
         info.adapt_to_internal_horizontal_resolution = (scanout_flags & PGS_SCANOUT_ADAPT_HORIZONTAL) != 0u;
         info.high_resolution_scanout = (scanout_flags & PGS_SCANOUT_HIGH_RES) != 0u;
+        // Our paraLLEl-GS patch (parches-pgs/0001-salida-4x.patch): the whole 4x4 grid at ordered 16x, else 2x.
+        info.full_resolution_scanout = (scanout_flags & PGS_SCANOUT_FULL_RES) != 0u;
 
         // The draws so far are submitted first (vsync expects it); the scanouts are recorded in the renderer's command
         // buffer after them and submitted together, before the copies below.
@@ -262,9 +264,10 @@ namespace
         }
 
         const ScanoutResult &result = results[0];
-        // A high resolution scanout (PGS_SCANOUT_HIGH_RES, honoured by paraLLEl-GS only at 4x or more) doubles each
-        // circuit image on both axes, so the compose sizes, given in scanout pixels, double too.
-        const uint32_t scale = result.high_resolution_scanout ? 2u : 1u;
+        // A high resolution scanout (PGS_SCANOUT_HIGH_RES, honoured by paraLLEl-GS only at 4x or more) scales each
+        // circuit image on both axes by 2 (4 with PGS_SCANOUT_FULL_RES at ordered 16x), as paraLLEl-GS reports it,
+        // so the compose sizes, given in scanout pixels, scale too.
+        const uint32_t scale = 1u << result.scale_log2;
         uint32_t width = result.image->get_width();
         uint32_t height = 0u;
         for (uint32_t i = 0; i < count; ++i)

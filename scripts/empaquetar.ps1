@@ -149,6 +149,8 @@ Copy-Item -LiteralPath $fuenteLauncher -Destination (Join-Path $carpeta 'recompl
 # Licencias: pgs_puente.dll lleva dentro paraLLEl-GS (LGPL-3.0+), asi que el paquete incluye su licencia, la de lo que
 # usa (Granite, volk y Vulkan-Headers, MIT/Apache) y el codigo fuente de paraLLEl-GS, de Granite y del puente, para
 # que cualquiera pueda recompilar y sustituir la DLL. Se rehace siempre (es pequeno) y solo dentro de licenses\.
+# pgs_puente.zip lleva gpu\pgs_puente entero, tambien parches-pgs (los parches de paraLLEl-GS con los que se compila
+# la DLL, portes-f106 T6).
 $carpetaFuente = Join-Path $carpetaLicencias 'fuente'
 New-Item -ItemType Directory -Path $carpetaFuente -Force | Out-Null
 Copy-Item (Join-Path $clonPgs 'COPYING.LGPLv3') (Join-Path $carpetaLicencias 'paraLLEl-GS-COPYING.LGPLv3.txt')
@@ -175,11 +177,16 @@ pgs_puente.dll (el GS por tarjeta grafica / the graphics-card GS) incluye / incl
 - volk (MIT, volk-LICENSE.txt) y Vulkan-Headers (Apache 2.0 o MIT, Vulkan-Headers-LICENSE.txt).
 
 Codigo fuente (carpeta fuente\): paraLLEl-GS y Granite en esos commits, y el puente pgs_puente (gpu\pgs_puente del
-proyecto, con su CMakeLists.txt y compilar.cmd). Para sustituir pgs_puente.dll por una version propia, compila el
-puente contra tu copia de paraLLEl-GS y pon la DLL nueva junto a ${Nombre}: el juego solo usa su API C (pgs_puente.h).
-Source code (fuente\ folder): paraLLEl-GS and Granite at those commits, and the pgs_puente bridge. To replace
-pgs_puente.dll with your own build, build the bridge against your copy of paraLLEl-GS and put the new DLL next to
-${Nombre}: the game only uses its C API (pgs_puente.h).
+proyecto, con su CMakeLists.txt y compilar.cmd). La pgs_puente.dll incluida se compila con paraLLEl-GS en ese commit
+mas los parches gpu\pgs_puente\parches-pgs\*.patch (van dentro de pgs_puente.zip, carpeta parches-pgs, con la
+misma licencia LGPL de paraLLEl-GS; se aplican en orden con git apply, ver su README.md). Para sustituir
+pgs_puente.dll por una version propia, compila el puente contra tu copia de paraLLEl-GS y pon la DLL nueva junto a
+${Nombre}: el juego solo usa su API C (pgs_puente.h).
+Source code (fuente\ folder): paraLLEl-GS and Granite at those commits, and the pgs_puente bridge. The included
+pgs_puente.dll is built from paraLLEl-GS at that commit plus the patches gpu\pgs_puente\parches-pgs\*.patch (inside
+pgs_puente.zip, folder parches-pgs, under the same LGPL as paraLLEl-GS; applied in order with git apply, see its
+README.md). To replace pgs_puente.dll with your own build, build the bridge against your copy of paraLLEl-GS and put
+the new DLL next to ${Nombre}: the game only uses its C API (pgs_puente.h).
 
 Submodulos de paraLLEl-GS en el momento de compilar (git submodule status --recursive):
 $submodulos
@@ -328,9 +335,9 @@ Controles y ventana
 - F10: cambia el aspecto (4:3, 16:9, pixeles de la consola).
 - Para salir del juego, cierra la ventana (la X o Alt+F4).
 - Las opciones del PC (modo de la ventana, tamano, aspecto, filtro de la imagen, supersampling, sincronizacion
-  vertical, contador de FPS, procesador multinucleo, campo de vision, volumen, sonido y vibracion) se cambian en el
-  propio juego, en OPCIONES PC (en las opciones del perfil y en las del menu de pausa), y se guardan en
-  config\settings.ini, cada una explicada dentro; borralo para volver a los valores por defecto. Si usas
+  vertical, contador de FPS, procesador multinucleo, campo de vision, prioridad del proceso, volumen, sonido y
+  vibracion) se cambian en el propio juego, en OPCIONES PC (en las opciones del perfil y en las del menu de pausa),
+  y se guardan en config\settings.ini, cada una explicada dentro; borralo para volver a los valores por defecto. Si usas
   RecompLauncher, tambien se cambian en la ficha del juego.
 - CONTROLES PC, la cuarta pagina de OPCIONES PC: cambia el boton de las seis acciones de conduccion (acelerar,
   frenar, subir y bajar marcha, mirar atras y cambiar de vista) y la zona muerta de los sticks. Los botones nuevos
@@ -340,11 +347,16 @@ Graficos
 --------
 El juego dibuja en la tarjeta grafica con Vulkan (gs = gpu en settings.ini, lo normal; pgs_puente.dll, junto al
 .exe, es esa parte). Sin Vulkan, o sin pgs_puente.dll, dibuja con el procesador (gs = cpu, modo Software, mucho mas
-lento). El supersampling (bordes mas suaves; 2 de serie) y la doble resolucion (alta_resolucion, con supersampling
-4 o mas) solo cargan la tarjeta grafica: subelos si le sobra, bajalos si va muy cargada. La velocidad del juego
+lento). El supersampling (bordes mas suaves; 2 de serie) y la RESOLUCION (alta_resolucion: PS2, 2X con
+supersampling 4 o mas, 4X con supersampling 16, que la sube a 16) solo cargan la tarjeta grafica: subelos si le
+sobra, bajalos si va muy cargada. 4X cuesta mas (copia una imagen mayor cada fotograma) y es para graficas de
+sobremesa: en una ROG Ally X, X16 por si solo deja la carrera en 4-13 fps. La velocidad del juego
 depende sobre todo de un nucleo del procesador: si no llega, el juego va a camara lenta (no se salta imagenes).
 El procesador multinucleo (GRAFICOS PC, multinucleo = 1, de serie) pasa en carrera el trabajo de la VU1 y del
 dibujo a otro hilo: ayuda a los procesadores lentos o de pocos nucleos, y la imagen y el juego no cambian.
+La prioridad del proceso (AJUSTES PC, prioridad = normal, por_encima o alta; normal de serie) es la prioridad de
+Windows del juego, como en el Administrador de tareas, y se aplica al momento: MEDIA-ALTA o ALTA dan
+antes tiempo de CPU al juego cuando otros programas lo piden; ALTA puede quitar tiempo de CPU a otros programas.
 
 La carpeta licenses\ tiene las licencias de los componentes de terceros (paraLLEl-GS, LGPL) y su codigo fuente.
 
@@ -361,7 +373,8 @@ Las carpetas se crean solas al abrir el juego.
   guarda el registro (registro) y la espera del vigilante (vigilante, ver logs\).
 - config\controls.ini: los controles (mando, teclado y volante).
 - saves\mc0 y saves\mc1: las tarjetas de memoria (tus partidas). Copialas para hacer una copia de seguridad.
-- logs\F1-05.log: el registro de la ultima partida (la anterior queda en F1-05.anterior.log). Si algo falla, es
+- logs\F1-05.log: el registro de la ultima partida (se guardan las 5 ultimas: F1-05.anterior.log y
+  F1-05.anterior-2.log a -4.log), con la hora de las lineas periodicas y el modo de energia. Si algo falla, es
   lo que hay que mirar. Si el juego se queda congelado 10 segundos, anota ahi donde estaba parada cada parte del
   juego; esa espera se cambia con vigilante en config\settings.ini (3 a 600 segundos; 0 lo apaga).
 - cache\: los graficos ya preparados para tu tarjeta grafica, para que no haya tirones la segunda vez que ves
@@ -378,13 +391,15 @@ Si el juego se cierra solo, se cuelga o se ve mal:
   con el registro ya adjunto.
 - Si no, abre un issue en $repositorio/issues (hace falta una cuenta de GitHub), cuenta que
   pasaba y adjunta logs\F1-05.log (instalado: %LOCALAPPDATA%\F1-05\logs\F1-05.log; si ya volviste a abrir el
-  juego, el del fallo es F1-05.anterior.log). El registro puede llevar tu nombre de usuario de Windows en las rutas.
+  juego, el del fallo es F1-05.anterior.log o, si fueron mas veces, F1-05.anterior-2.log a -4.log). El
+  registro puede llevar tu nombre de usuario de Windows en las rutas.
 
 Requisitos
 ----------
 Windows 10/11 de 64 bits. Necesitas tu propia copia del juego (Formula One 05 de PS2, PAL, SCES-53033, en
 .iso) y unos 3,6 GB libres para sus archivos. Una tarjeta grafica con Vulkan para el modo normal; sin ella el
-juego dibuja en modo Software (mas lento).
+juego dibuja en modo Software (mas lento). No hace falta AVX2, pero los procesadores antiguos (como Intel Ivy
+Bridge, de 2012) pueden bajar de 50 fps en carrera: el juego va entonces a camara lenta.
 
 Licencias
 ---------
@@ -427,9 +442,9 @@ Controls and window
 - F10: changes the aspect ratio (4:3, 16:9, console pixels).
 - To quit the game, close the window (the X or Alt+F4).
 - The PC options (window mode, window size, aspect ratio, scaling filter, supersampling, V-Sync, FPS counter,
-  multi-core processing, field of view, volume, sound and vibration) are changed in the game itself, in PC OPTIONS
-  (in the profile options and in the pause menu's options), and are saved in config\settings.ini, each one
-  explained inside (in Spanish); delete it to go back to the defaults. If you use RecompLauncher, they can also be
+  multi-core processing, field of view, process priority, volume, sound and vibration) are changed in the game
+  itself, in PC OPTIONS (in the profile options and in the pause menu's options), and are saved in
+  config\settings.ini, each one explained inside (in Spanish); delete it to go back to the defaults. If you use RecompLauncher, they can also be
   changed on the game's page.
 - PC CONTROLS, the fourth page of PC OPTIONS: changes the button of the six driving actions (accelerate, brake,
   gear up and down, look back and change view) and the dead zone of the sticks. The new buttons only count while
@@ -439,11 +454,16 @@ Graphics
 --------
 The game draws on the graphics card with Vulkan (gs = gpu in settings.ini, the normal mode; pgs_puente.dll, next to
 the .exe, is that part). Without Vulkan, or without pgs_puente.dll, it draws with the processor (gs = cpu, Software
-mode, much slower). Supersampling (smoother edges; 2 by default) and double resolution (alta_resolucion, with
-supersampling 4 or more) only load the graphics card: raise them if it has room, lower them if it is very busy. The
+mode, much slower). Supersampling (smoother edges; 2 by default) and RESOLUTION (alta_resolucion: PS2, 2X with
+supersampling 4 or more, 4X with supersampling 16, which it raises to 16) only load the graphics card: raise them if
+it has room, lower them if it is very busy. 4X costs more (it copies a bigger picture every frame) and is for desktop
+graphics cards: on a ROG Ally X, X16 alone drops a race to 4-13 fps. The
 game's speed depends mostly on one processor core: if it cannot keep up, the game runs in slow motion (it does not
 skip frames). Multi-core processing (PC GRAPHICS, multinucleo = 1, the default) moves the VU1 and drawing work of
 a race to a second thread: it helps slow CPUs and CPUs with few cores, and the picture and the game do not change.
+Process priority (PC SETTINGS, prioridad = normal, por_encima or alta; normal by default) is the game's Windows
+priority, as in Task Manager, applied at once: ABOVE NORMAL or HIGH give the game CPU time first when other programs
+ask for it; HIGH can take CPU time from other programs.
 
 The licenses\ folder has the licenses of the third-party components (paraLLEl-GS, LGPL) and their source code.
 
@@ -460,7 +480,8 @@ The folders are created by themselves when you open the game.
   written (registro) and the watchdog wait (vigilante, see logs\).
 - config\controls.ini: the controls (controller, keyboard and wheel).
 - saves\mc0 and saves\mc1: the memory cards (your saves). Copy them to make a backup.
-- logs\F1-05.log: the log of the last session (the previous one stays in F1-05.anterior.log). If something goes
+- logs\F1-05.log: the log of the last session (the last 5 are kept: F1-05.anterior.log and
+  F1-05.anterior-2.log to -4.log), with the time of the periodic lines and the power mode. If something goes
   wrong, it is what to look at. If the game freezes for 10 seconds, it writes there where each part of the game
   was stopped; that wait is changed with vigilante in config\settings.ini (3 to 600 seconds; 0 turns it off).
 - cache\: the graphics already prepared for your graphics card, so there is no stutter the second time you see
@@ -477,13 +498,15 @@ If the game closes by itself, freezes or looks wrong:
   report with the log already attached.
 - Otherwise, open an issue at $repositorio/issues (a GitHub account is needed), say what was
   happening and attach logs\F1-05.log (installed: %LOCALAPPDATA%\F1-05\logs\F1-05.log; if you have opened the game
-  again since, the one from the crash is F1-05.anterior.log). The log may contain your Windows user name in paths.
+  again since, the one from the crash is F1-05.anterior.log or, after more starts, F1-05.anterior-2.log to
+  -4.log). The log may contain your Windows user name in paths.
 
 Requirements
 ------------
 64-bit Windows 10/11. You need your own copy of the game (Formula One 05 for PS2, PAL, SCES-53033, as an .iso)
 and about 3.6 GB of free space for its files. A graphics card with Vulkan for the normal mode; without it the game
-draws in Software mode (slower).
+draws in Software mode (slower). AVX2 is not required, but older processors (such as Intel Ivy Bridge, 2012)
+may drop below 50 fps in races: the game then runs in slow motion.
 
 Licenses
 --------

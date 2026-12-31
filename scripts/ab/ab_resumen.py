@@ -23,7 +23,7 @@ import re
 import sys
 
 PUERTA = re.compile(r"\[multinucleo\] carrera: (si|no) t=([\d.]+)")
-ASINC = re.compile(r"\[vif1:asinc\] activo=1 trabajos/s=([\d.]+) ocupado=([\d.]+)% esperaEE=([\d.]+)%")
+ASINC = re.compile(r"\[vif1:asinc\] (?:t=[\d.]+ )?activo=1 trabajos/s=([\d.]+) ocupado=([\d.]+)% esperaEE=([\d.]+)%")
 TIEMPO = re.compile(r"^\[(?:f1-05:ab|ps2x:fotogramas)\] t=([\d.]+)")
 LINEA = re.compile(r"\[f1-05:ab\] t=([\d.]+) modo=(-?\d+) seg=([\d.]+) imagenes/s=([\d.]+) mciclos/s=([\d.]+) "
                    r"mciclosFot=([\d.]+)")

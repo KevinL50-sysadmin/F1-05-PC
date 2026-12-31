@@ -6,7 +6,8 @@ GS renderer on Vulkan compute.
 
 - paraLLEl-GS: Copyright (C) 2024 Arntzen Software AS (Hans-Kristian Arntzen, Runar Heyer).
   License: GNU Lesser General Public License v3.0 or later (COPYING.LGPLv3 in its source tree).
-  Source: https://github.com/Arntzen-Software/parallel-gs, commit cc6184a.
+  Source: https://github.com/Arntzen-Software/parallel-gs, commit cc6184a, plus the patches in parches-pgs/ (changes
+  to paraLLEl-GS, under the same license; scripts/obtener-parallel-gs.ps1 applies them before building).
 - Granite (Vulkan backend used by paraLLEl-GS): Copyright (c) Hans-Kristian Arntzen. License: MIT.
 - volk and the Khronos Vulkan headers (submodules of Granite): MIT / Apache-2.0.
 

@@ -1,0 +1,56 @@
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index 11b5a5d..b247e12 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -576,6 +576,51 @@ void register_ps2_f1_opciones_juego_tests()
+                      "no table.insert (table.getn is not safe with holes)");
+         });
+ 
++        tc.Run("QUIT GAME: the main menu (any case) gets the extension, the original's own name none", [](TestCase &t)
++        {
++            t.IsTrue(f1::opciones_juego::extension(f1::opciones_juego::claveTrozo(
++                         "FrontEnd/Scripts/Offline/MainMenu.lua")) == f1::opciones_juego::kExtensionSalir,
++                     "FrontEnd/Scripts/Offline/MainMenu.lua");
++            t.IsTrue(f1::opciones_juego::extension(f1::opciones_juego::claveTrozo(
++                         "frontend/scripts/offline/mainmenu.lua")) == f1::opciones_juego::kExtensionSalir,
++                     "lower case");
++            t.IsTrue(f1::opciones_juego::extension(f1::opciones_juego::claveTrozo(
++                         "=ps2x:FrontEnd/Scripts/Offline/MainMenu.lua")) == nullptr,
++                     "the original's own name has no extension (no loop)");
++            t.IsTrue(f1::opciones_juego::extension(f1::opciones_juego::claveTrozo(
++                         "FrontEnd/Scripts/Online/MainMenu.lua")) == nullptr,
++                     "another MainMenu.lua: none");
++        });
++
++        tc.Run("QUIT GAME: last row, texts by language, the game's confirmation, ps2x:salir only on YES", [](TestCase &t)
++        {
++            const std::string texto = f1::opciones_juego::kExtensionSalir;
++            auto tiene = [&](const char *trozo) { return texto.find(trozo) != std::string::npos; };
++            t.IsTrue(tiene("while M.mMenuTextItems[s.p] ~= nil do s.p = s.p + 1 end"), "after the last entry (EXTRAS)");
++            t.IsTrue(tiene("local tablas = {\"mMenuTextItems\", \"mMenuOutcomeItems\", \"mHelpText\"}"),
++                     "the main menu's three tables");
++            t.IsTrue(tiene("\"QUIT GAME\"") && tiene("\"SALIR DEL JUEGO\""), "S3: the entry's labels");
++            t.IsTrue(tiene("\"Do you want to quit the game?\"") &&
++                         tiene("\"\\194\\191Quieres salir del juego?\""),
++                     "S3: the question (inverted question mark as a UTF-8 decimal escape)");
++            t.IsTrue(tiene("\"YES\", \"NO\"") && tiene("\"S\\195\\141\", \"NO\""), "S3: YES / NO and S\xC3\x8D / NO");
++            t.IsTrue(tiene("game.language() == game.spanish"), "by the game's language");
++            t.IsTrue(texto.find("game.language()") > texto.find("local function textos()"),
++                     "the language is read at each activation, not at load");
++            t.IsTrue(tiene("M.onActivate = function(m)\n    pcall(textos)\n    return activa(m)\n  end"),
++                     "texts set before the game builds the rows");
++            t.IsTrue(tiene("a == 1 and graph.is_top() and M.mOutcomeSent == false and M:getCurrentMenuItem() == s.p"),
++                     "only X on our row, with the same guards as the stock onSelect");
++            t.IsTrue(tiene("gConfirm.start(c[1], llamada, c[2], c[3])"), "the game's own Yes/No dialog");
++            t.IsTrue(tiene("graph.pop()\n      if r == 1 then G(\"ps2x:salir\", 1) end"),
++                     "the dialog closed as ONLINE's does; quit only on X (1), TRIANGLE (-1) back to the menu");
++            t.IsTrue(tiene("return seleccionar(a, b)"), "every other row: the stock onSelect");
++            t.IsTrue(tiene("if not pcall(preguntar) then"), "a Lua error never reaches the game's panic (exit 1)");
++            t.IsTrue(texto.find("table.insert") == std::string::npos, "no table.insert");
++            t.IsTrue(texto.find("Offline.xml") == std::string::npos && texto.find("userSelect") == std::string::npos,
++                     "the new row never sends an outcome to the graph");
++        });
++
+         tc.Run("F1_OPCIONES_ROTAS: 1 breaks the extension, 2 drops the originals, anything else nothing", [](TestCase &t)
+         {
+             t.Equals(f1::opciones_juego::pruebaRota(nullptr), 0, "not set");

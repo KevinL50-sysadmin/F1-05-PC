@@ -4,6 +4,7 @@
 #include "ps2_fallo.h"
 #include "ps2_heap_reserve.h"
 #include "ps2_options_menu.h"
+#include "ps2_registro.h"
 #include "ps2_runtime.h"
 #include "ps2_salida.h"
 #include "runtime/ps2_ab.h"
@@ -54,12 +55,11 @@ void ps2SetGameWidescreen(int on);
 
 namespace
 {
-    // Seconds since the program started (not since the first pad read, which comes in the middle of the loading).
-    const auto g_inicioPrograma = std::chrono::steady_clock::now();
-
+    // Seconds since the program started (not since the first pad read, which comes in the middle of the loading): the
+    // runtime's log clock (ps2LogSeconds, patch 0267), so the game's "t=" and the runtime's lines agree.
     double segundosDesdeArranque()
     {
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_inicioPrograma).count();
+        return ps2LogSeconds();
     }
 
     // ---- Scripted presses for tests without a keyboard (ported from F1 06, phase 2 T1) ----
@@ -994,7 +994,8 @@ namespace
     // takes the values F10/F11 changed (syncGameOptions); "recordar", "descartar" and "por_defecto" keep, restore or
     // reset the page's options (f1_opciones_juego.h: clavesPagina); "guardar" writes settings.ini; "ventanas",
     // "ventana_ancho"/"ventana_alto" (of list entry v), "tamano_ventana"[, v] and "gs_en_uso" are PC DISPLAY's;
-    // "multinucleo_hilo" (the worker exists, multinucleo T5) is PC GRAPHICS';
+    // "multinucleo_hilo" (the worker exists, multinucleo T5) is PC GRAPHICS'; "audio_backend_en_uso" and
+    // "registro_en_uso" (the value the game started with, ps2x::optionNumberInUse; portes-f106 T4) are PC SOUND's;
     // "capturar", action / "captura" and a boton_* with a value are CONTROLES PC's (controlesPc::puente);
     // "prueba", v logs "[f1-05:opciones] puente ok vsync=<v>" (the bridge check of kExtensionOpciones); "entrada" /
     // "entrada_pausa", v log where the PC OPTIONS entry was put (T5); "error_letra", c and "error", page log a Lua error
@@ -1530,6 +1531,29 @@ namespace
         {
             // multinucleo T5: 1 = the worker exists (the game started with the option on); 0 = ON needs a restart.
             resultado = ps2Vif1AsyncWorkerCreated() ? 1.0f : 0.0f;
+        }
+        else if (clave == "audio_backend_en_uso" || clave == "registro_en_uso")
+        {
+            // portes-f106 T4 (F1 06's patch 0261): PC SOUND; the value the game started with (both are read once at
+            // start), as its row number, so the other values say "(ON RESTART)".
+            hay = ps2x::optionNumberInUse(clave.substr(0, clave.size() - std::strlen("_en_uso")),
+                                          ps2x::startupOptions().development,
+                                          [](const char *nombre) { return static_cast<const char *>(std::getenv(nombre)); },
+                                          resultado);
+        }
+        else if (clave == "salir")
+        {
+            // odd/tasks/salir-del-juego.md T2 (S3): YES on the main menu's QUIT GAME. The same stop as closing the
+            // window (without its hang checks: the game is answering), so main.cpp writes the normal [salida] line.
+            std::cout << "[f1-05:salir] SALIR DEL JUEGO confirmado en el menu principal" << std::endl;
+            runtime.requestStop();
+            resultado = 1.0f;
+        }
+        else if (clave == "salir_error")
+        {
+            std::cout << "[f1-05:salir] error de Lua al abrir la confirmacion de SALIR DEL JUEGO (menu sin cambios)"
+                      << std::endl;
+            resultado = 1.0f;
         }
         else if (clave == "error_letra")
         {

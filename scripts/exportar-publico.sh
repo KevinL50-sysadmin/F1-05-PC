@@ -160,21 +160,23 @@ leer_lista "$privados_txt" leer_privado excluida nota
 
 # Lista blanca revisada, archivo a archivo. Un archivo de la lista que no exista no es un fallo.
 revisados=(
-    .gitignore .gitattributes CHANGELOG.md LICENSE .github/FUNDING.yml .github/workflows/discord.yml
+    .gitignore .gitattributes CHANGELOG.md LICENSE .recomp.json .github/FUNDING.yml .github/workflows/discord.yml
     compilar-ps2recomp.cmd compilar-runner.cmd ejecutar.cmd entorno.cmd recompilar.cmd
     config/recomp.toml
     gpu/pgs_puente/CMakeLists.txt gpu/pgs_puente/LICENSE.txt gpu/pgs_puente/compilar.cmd
     gpu/pgs_puente/compose_circuits.comp gpu/pgs_puente/pgs_puente.cpp gpu/pgs_puente/pgs_puente.h
     gpu/pgs_puente/pgs_readback_ring.h
+    gpu/pgs_puente/parches-pgs/0001-salida-4x.patch gpu/pgs_puente/parches-pgs/README.md
     docs/publico/README.md docs/publico/img/cabecera-readme.png
     docs/publico/img/tv-renault-ferrari-silverstone.jpg docs/publico/img/tv-ferrari-silverstone.jpg
     docs/publico/img/tv-ferrari-mclaren-silverstone.jpg docs/publico/img/onboard-start-lights.jpg
     docs/publico/img/grid-silverstone.jpg docs/publico/img/main-menu.jpg
     docs/recomplauncher/developer-docs.md
-    scripts/ab/ab_resumen.py scripts/ab/correr-ab.ps1 scripts/ab/gif_hash_comparar.py scripts/capturar-ventana.ps1
+    scripts/ab/ab_resumen.py scripts/ab/correr-ab.ps1 scripts/ab/gif_hash_comparar.py scripts/ab/test_ab_resumen.py
+    scripts/capturar-ventana.ps1
     scripts/comprobar-recomplauncher.py scripts/elf_ps2.py scripts/empaquetar.ps1 scripts/exportar-publico.sh
     scripts/hacer-icono.ps1 scripts/hacer-parche.sh scripts/instalador/F1-05.iss scripts/iso_ps2.py
-    scripts/medir-hilos.ps1 scripts/obtener-parallel-gs.ps1 scripts/paquete/recomplauncher.json
+    scripts/medir-hilos.ps1 scripts/obtener-microvu.ps1 scripts/obtener-parallel-gs.ps1 scripts/paquete/recomplauncher.json
     scripts/paquete/version.txt scripts/perfil/analizar.py scripts/perfil/correr.ps1 scripts/perfil/jit_mapa.py
     scripts/perfil/perfil.cpp scripts/perfil/vu_dis.py scripts/simbolizar.ps1
     tools/discord/sync.py tools/discord/discord_api.py tools/discord/juegos.json

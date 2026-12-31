@@ -95,11 +95,16 @@ enum
     PGS_SCANOUT_CRTC_OFFSETS = 1u << 3,
     PGS_SCANOUT_ADAPT_HORIZONTAL = 1u << 4,
     /* Twice the size on each axis from the super samples (paraLLEl-GS's high_resolution_scanout): only with
-       PGS_SCANOUT_FORCE_PROGRESSIVE and 4x or more; otherwise ignored (pgs_frame.scale says which). */
+       PGS_SCANOUT_FORCE_PROGRESSIVE and 4x or more; otherwise ignored (pgs_frame.scale says which). Four times with
+       PGS_SCANOUT_FULL_RES. */
     PGS_SCANOUT_HIGH_RES = 1u << 5,
     /* Each enabled circuit is scanned out alone, unblended and with its alpha (PMODE MMOD 1, ALP 0xFF; SLBG 0), and the
        images are read back one under the other, circuit 1 first: the caller merges them (pgs_frame.circuits). */
     PGS_SCANOUT_SPLIT_CIRCUITS = 1u << 6,
+    /* With PGS_SCANOUT_HIGH_RES and ordered 16x super-sampling, scan out the whole 4x4 sample grid (4x per axis, one
+       sample per pixel) instead of 2x; otherwise ignored (pgs_frame.scale says which: 1, 2 or 4). Added without a new
+       API version (still 5): an older DLL ignores the bit and gives 2x. Bit 7 is left free (F1 06 uses it). */
+    PGS_SCANOUT_FULL_RES = 1u << 8,
 };
 
 typedef struct pgs_frame
@@ -114,7 +119,8 @@ typedef struct pgs_frame
     uint32_t circuits; /* PGS_SCANOUT_SPLIT_CIRCUITS: the PMODE EN bits of the stacked images (1, 2 or 3); else 0 */
     uint32_t composed; /* 1: made by pgs_vsync_composed (the merged frame, alpha 0xFF; circuits = the ones shown) */
     uint64_t scanout; /* which pgs_vsync made it: 1 for the first one that returned 1, then one more per such call */
-    uint32_t scale;   /* 2: a high resolution scanout (PGS_SCANOUT_HIGH_RES), twice the size on each axis; else 1 */
+    uint32_t scale;   /* the size on each axis over the native scanout: 2 with PGS_SCANOUT_HIGH_RES, 4 with
+                         PGS_SCANOUT_FULL_RES too (ordered 16x), else 1 */
     uint32_t super_sampling; /* the rate it was drawn with (1..16) */
 } pgs_frame;
 
@@ -180,7 +186,7 @@ typedef struct pgs_compose_info
     uint32_t struct_size; /* sizeof(pgs_compose_info) */
     uint32_t circuits;    /* the PMODE EN bits of the circuits shown (1, 2 or 3), each enabled in PMODE */
     uint32_t ct16;        /* bit n: circuit n + 1 is 16-bit (PSMCT16/PSMCT16S) */
-    uint32_t width;       /* the frame's size, 1..2048 */
+    uint32_t width;       /* the frame's size before pgs_frame.scale, 1..2048 */
     uint32_t height;
     uint32_t circuit_width[2]; /* each circuit's picture size, in scanout pixels from the top left corner */
     uint32_t circuit_height[2];
@@ -188,8 +194,8 @@ typedef struct pgs_compose_info
 
 /* As pgs_vsync with PGS_SCANOUT_SPLIT_CIRCUITS for the circuits in compose->circuits, but the images are merged on
    the GPU (see pgs_compose_info) and only the merged frame is read back (pgs_frame.composed = 1). Returns 1 if every
-   circuit had an image, else 0. With a high resolution scanout (PGS_SCANOUT_HIGH_RES, pgs_frame.scale 2) every size of
-   compose is doubled: the frame is (2 * width) x (2 * height). */
+   circuit had an image, else 0. With a high resolution scanout (PGS_SCANOUT_HIGH_RES, pgs_frame.scale 2, or 4 with
+   PGS_SCANOUT_FULL_RES) every size of compose is multiplied by scale: the frame is (scale * width) x (scale * height). */
 PGS_API int pgs_vsync_composed(pgs_context *context, const pgs_priv_regs *regs, uint32_t field, uint32_t scanout_flags,
                                const pgs_compose_info *compose);
 /* The newest frame read back. wait = 0: only if its readback is finished. Returns 1 with *frame filled, else 0. */

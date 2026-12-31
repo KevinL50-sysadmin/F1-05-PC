@@ -1,0 +1,680 @@
+diff --git a/ps2xRuntime/include/ps2_options.h b/ps2xRuntime/include/ps2_options.h
+index 9ad3ea3..99f143a 100644
+--- a/ps2xRuntime/include/ps2_options.h
++++ b/ps2xRuntime/include/ps2_options.h
+@@ -150,7 +150,9 @@ namespace ps2x
+                                           const std::map<std::string, std::string> &forced,
+                                           const std::function<const char *(const char *)> &getEnvironment);
+     // False (and nothing changes) for an unknown key, a forced option or a bad value. supersampling under 4 turns
+-    // alta_resolucion off (the double resolution output needs 4 samples or more). Controles personalizados T1: a
++    // alta_resolucion off (the double resolution output needs 4 samples or more), and under 16 turns alta_resolucion 2
++    // (4x) into 1; choosing alta_resolucion 2 raises supersampling to 16 (false while a variable fixes supersampling
++    // under 16: resolucion-elegible S2). Controles personalizados T1: a
+     // driving action's button (the boton_* keys of gameOptionsPageKeys(6)) held by another action swaps them (false if that one is forced),
+     // so two actions never share a button; makeOptionsMenuModel, parseOptions and the resets keep that too.
+     bool setMenuOption(OptionsMenuModel &model, const std::string &key, const std::string &value);
+@@ -181,8 +183,8 @@ namespace ps2x
+     // named choices (filtro, pantalla) is the position of its value among them, from 0. False (number unchanged) for
+     // an unknown key or a value of another form (tamano_ventana).
+     bool menuOptionNumber(const OptionsMenuModel &model, const std::string &key, float &number);
+-    // The value a number stands for (rounded to the nearest integer), through setMenuOption. alta_resolucion = 1 also
+-    // needs highResolutionAvailable, as the ImGui window's row.
++    // The value a number stands for (rounded to the nearest integer), through setMenuOption. alta_resolucion 1 or 2
++    // also needs highResolutionAvailable, as the ImGui window's row.
+     bool setMenuOptionNumber(OptionsMenuModel &model, const std::string &key, float number);
+     // portes-f106 T4 (F1 06's patch 0261): the game's row number (menuOptionNumber) of an option as its variable says
+     // now, else its default (a model of no file with the options forced by getEnvironment). For the options read once
+diff --git a/ps2xRuntime/include/runtime/gs/gs_gpu_bridge.h b/ps2xRuntime/include/runtime/gs/gs_gpu_bridge.h
+index 15bbd2c..0ee52a8 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_gpu_bridge.h
++++ b/ps2xRuntime/include/runtime/gs/gs_gpu_bridge.h
+@@ -52,20 +52,33 @@ GSMode ps2GsModeFromEnvironment(const char *value);
+ std::filesystem::path ps2GsGpuBridgePath();
+ 
+ // Phase 3 (T1): paraLLEl-GS's image quality, from opciones.ini (supersampling, alta_resolucion) or the variables
+-// PS2X_GS_SSAA (1, 2, 4, 8 or 16; anything else 1), PS2X_GS_ALTA_RES and PS2X_GS_SSAA_TEXTURAS ("1": on). Only the GPU
+-// GS uses them; with the CPU GS they are ignored with one "[gs:gpu]" line (ps2GsGpuQualityIgnoredWarnings).
++// PS2X_GS_SSAA (1, 2, 4, 8 or 16; anything else 1), PS2X_GS_ALTA_RES (0, 1 or 2; anything else 0) and
++// PS2X_GS_SSAA_TEXTURAS ("1": on). Only the GPU GS uses them; with the CPU GS they are ignored with one "[gs:gpu]"
++// line (ps2GsGpuQualityIgnoredWarnings).
+ // Supersampling draws each pixel from up to 16 samples (smoother edges) at the same output size; alta_resolucion
+-// (4x or more) scans out twice the size on each axis from those samples (a 512x512 frame becomes 1024x1024).
++// scans out a bigger picture from those samples: 1 twice the size on each axis (4x or more: a 512x512 frame becomes
++// 1024x1024), 2 four times (resolucion-elegible S2: ordered 16x only, the whole 4x4 sample grid: 2048x2048).
+ struct GSGpuQuality
+ {
+     uint32_t superSampling = 1u;
+-    bool highResolution = false;
++    uint32_t resolution = 0u; // alta_resolucion: 0 the PS2's own size, 1 twice, 2 four times
+     bool superSampledTextures = false;
+ };
+ GSGpuQuality ps2GsGpuQualityFromEnvironment(const char *superSampling, const char *highResolution,
+                                             const char *superSampledTextures);
+ GSGpuQuality ps2GsGpuQualityFromEnvironment();
+ uint32_t ps2GsGpuQualityIgnoredWarnings();
++// resolucion-elegible S2: the alta_resolucion level a supersampling rate allows: 2 only at 16x, else at most 1 from 4x,
++// else 0 (wanted above 2 counts as 2).
++uint32_t ps2GsGpuResolutionFor(uint32_t wanted, uint32_t superSampling);
++// The DLL's scanout flags for a level: 1 sets PGS_SCANOUT_HIGH_RES (1 << 5), 2 also PGS_SCANOUT_FULL_RES (1 << 8),
++// 0 clears both; the other bits of flags are kept.
++uint32_t ps2GsGpuScanoutFlagsFor(uint32_t flags, uint32_t resolution);
++// The presentation frame for a picture the DLL read back (pgs_frame: rgba, width x height, scale 1, 2 or 4; any other
++// scale counts as 1). Scale 1: the usual 640-pixel rows (rowPixels 0), at most 640x512; 2 or 4: rows packed, at most
++// 640x512 times the scale. Alpha 0xFF unless composed (compose_circuits.comp already gives it). No FBPs.
++PresentationFrame ps2GsGpuHostFrame(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t scale,
++                                    bool composed);
+ 
+ // Phase 3: the Vulkan pipeline cache. Without one, every pipeline paraLLEl-GS needs is compiled when first used, at
+ // every run ("Stalled compile" in the log, up to ~0.3 s each), unless the driver's own disk cache still has it (NVIDIA
+diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
+index 81d5955..6106852 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_types.h
++++ b/ps2xRuntime/include/runtime/gs/gs_types.h
+@@ -299,7 +299,7 @@ struct PresentationFrame
+     uint32_t sourceFbp = 0;
+     bool usedPreferred = false;
+     // Pixels from one row to the next; 0: 640 (the CPU presenter's frame). Frames larger than 640x512 (the GPU GS's
+-    // alta_resolucion, twice the size on each axis) have packed rows (rowPixels = width).
++    // alta_resolucion, twice or four times the size on each axis) have packed rows (rowPixels = width).
+     uint32_t rowPixels = 0;
+ 
+     explicit operator bool() const
+diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
+index 22b32b6..183b54e 100644
+--- a/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
+@@ -79,6 +79,9 @@ namespace
+         kScanoutAdaptHorizontal = 1u << 4,
+         kScanoutHighRes = 1u << 5,
+         kScanoutSplitCircuits = 1u << 6,
++        // resolucion-elegible S2: with kScanoutHighRes and ordered 16x, the whole 4x4 sample grid (4x per axis);
++        // an older DLL ignores it (2x).
++        kScanoutFullRes = 1u << 8,
+     };
+     enum : uint32_t
+     {
+@@ -201,15 +204,15 @@ namespace
+     void warnQualityIgnored()
+     {
+         const GSGpuQuality quality = ps2GsGpuQualityFromEnvironment();
+-        if (quality.superSampling == 1u && !quality.highResolution && !quality.superSampledTextures)
++        if (quality.superSampling == 1u && quality.resolution == 0u && !quality.superSampledTextures)
+             return;
+         static std::once_flag s_warned;
+         std::call_once(s_warned, [&]() {
+             g_qualityIgnoredWarnings.fetch_add(1u, std::memory_order_relaxed);
+             std::fprintf(stderr,
+-                         "[gs:gpu] supersampling = %u y alta_resolucion = %d son del GS por GPU: con el GS de CPU no se "
++                         "[gs:gpu] supersampling = %u y alta_resolucion = %u son del GS por GPU: con el GS de CPU no se "
+                          "usan\n",
+-                         quality.superSampling, quality.highResolution ? 1 : 0);
++                         quality.superSampling, quality.resolution);
+         });
+     }
+ 
+@@ -701,28 +704,8 @@ struct GSGpuBackend::Impl
+                 publish(std::move(composed));
+             return;
+         }
+-        // A high resolution scanout (alta_resolucion) is twice the size on each axis: its rows are packed.
+-        const uint32_t scale = frame.scale == 2u ? 2u : 1u;
+-        PresentationFrame result{};
+-        result.width = std::min(frame.width, kHostFrameWidth * scale);
+-        result.height = std::min(frame.height, kHostFrameHeight * scale);
+-        const uint32_t rowPixels = scale == 1u ? kHostFrameWidth : result.width;
+-        result.rowPixels = scale == 1u ? 0u : rowPixels;
+-        result.pixels.assign(static_cast<size_t>(rowPixels) * (scale == 1u ? kHostFrameHeight : result.height) * 4u, 0u);
+-        if (rowPixels == frame.width)
+-            std::memcpy(result.pixels.data(), frame.rgba, static_cast<size_t>(rowPixels) * result.height * 4u);
+-        else
+-            for (uint32_t y = 0; y < result.height; ++y)
+-                std::memcpy(result.pixels.data() + static_cast<size_t>(y) * rowPixels * 4u,
+-                            frame.rgba + static_cast<size_t>(y) * frame.width * 4u, result.width * 4u);
+-        // Composed frames come with alpha 0xFF (compose_circuits.comp).
+-        if (frame.composed == 0u)
+-            for (uint32_t y = 0; y < result.height; ++y)
+-            {
+-                uint8_t *dst = result.pixels.data() + static_cast<size_t>(y) * rowPixels * 4u;
+-                for (uint32_t x = 0; x < result.width; ++x)
+-                    dst[x * 4u + 3u] = 0xFFu;
+-            }
++        PresentationFrame result = ps2GsGpuHostFrame(frame.rgba, frame.width, frame.height, frame.scale,
++                                                     frame.composed != 0u);
+         result.displayFbp = frame.composed != 0u && known ? shownFbp(scanoutRequests[frame.scanout % kScanoutHistory])
+                                                           : static_cast<uint32_t>(lastScanoutRequest.dispfb1 & 0x1FFu);
+         result.sourceFbp = result.displayFbp;
+@@ -1228,9 +1211,9 @@ struct GSGpuBackend::Impl
+     {
+         GSGpuQuality applied = wanted;
+         applied.superSampling = superSampling;
+-        applied.highResolution = wanted.highResolution && !composeOnCpu;
++        applied.resolution = composeOnCpu ? 0u : ps2GsGpuResolutionFor(wanted.resolution, superSampling);
+         applied.superSampledTextures = wanted.superSampledTextures && superSampling > 1u;
+-        scanoutFlags = applied.highResolution ? scanoutFlags | kScanoutHighRes : scanoutFlags & ~kScanoutHighRes;
++        scanoutFlags = ps2GsGpuScanoutFlagsFor(scanoutFlags, applied.resolution);
+         std::lock_guard<std::mutex> lock(qualityMutex);
+         quality = applied;
+         return applied;
+@@ -1429,8 +1412,8 @@ GSGpuQuality GSGpuBackend::SetQuality(const GSGpuQuality &quality)
+                                                    quality.superSampledTextures ? kCreateSuperSampledTextures : 0u);
+         applied = impl.applyQuality(quality, rate);
+     });
+-    std::fprintf(stderr, "[gs:gpu] calidad: supersampling x%u (pedido x%u), alta_resolucion=%d, texturas=%d\n",
+-                 applied.superSampling, quality.superSampling, applied.highResolution ? 1 : 0,
++    std::fprintf(stderr, "[gs:gpu] calidad: supersampling x%u (pedido x%u), alta_resolucion=%u (pedida %u), texturas=%d\n",
++                 applied.superSampling, quality.superSampling, applied.resolution, quality.resolution,
+                  applied.superSampledTextures ? 1 : 0);
+     return applied;
+ }
+@@ -1443,11 +1426,59 @@ GSGpuQuality ps2GsGpuQualityFromEnvironment(const char *superSampling, const cha
+         for (const char *rate : {"1", "2", "4", "8", "16"})
+             if (std::strcmp(superSampling, rate) == 0)
+                 quality.superSampling = static_cast<uint32_t>(std::atoi(rate));
+-    quality.highResolution = isOne(highResolution);
++    if (highResolution != nullptr)
++        for (const char *level : {"1", "2"})
++            if (std::strcmp(highResolution, level) == 0)
++                quality.resolution = static_cast<uint32_t>(std::atoi(level));
+     quality.superSampledTextures = isOne(superSampledTextures);
+     return quality;
+ }
+ 
++uint32_t ps2GsGpuResolutionFor(uint32_t wanted, uint32_t superSampling)
++{
++    const uint32_t allowed = superSampling >= 16u ? 2u : superSampling >= 4u ? 1u : 0u;
++    return std::min(wanted, allowed);
++}
++
++uint32_t ps2GsGpuScanoutFlagsFor(uint32_t flags, uint32_t resolution)
++{
++    flags &= ~(kScanoutHighRes | kScanoutFullRes);
++    if (resolution >= 1u)
++        flags |= kScanoutHighRes;
++    if (resolution >= 2u)
++        flags |= kScanoutFullRes;
++    return flags;
++}
++
++PresentationFrame ps2GsGpuHostFrame(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t scaleIn,
++                                    bool composed)
++{
++    // A high resolution scanout (alta_resolucion) is twice (or, at 2, four times) the size on each axis: its rows are
++    // packed.
++    const uint32_t scale = scaleIn == 2u || scaleIn == 4u ? scaleIn : 1u;
++    PresentationFrame result{};
++    result.width = std::min(width, kHostFrameWidth * scale);
++    result.height = std::min(height, kHostFrameHeight * scale);
++    const uint32_t rowPixels = scale == 1u ? kHostFrameWidth : result.width;
++    result.rowPixels = scale == 1u ? 0u : rowPixels;
++    result.pixels.assign(static_cast<size_t>(rowPixels) * (scale == 1u ? kHostFrameHeight : result.height) * 4u, 0u);
++    if (rowPixels == width)
++        std::memcpy(result.pixels.data(), rgba, static_cast<size_t>(rowPixels) * result.height * 4u);
++    else
++        for (uint32_t y = 0; y < result.height; ++y)
++            std::memcpy(result.pixels.data() + static_cast<size_t>(y) * rowPixels * 4u,
++                        rgba + static_cast<size_t>(y) * width * 4u, result.width * 4u);
++    // Composed frames come with alpha 0xFF (compose_circuits.comp).
++    if (!composed)
++        for (uint32_t y = 0; y < result.height; ++y)
++        {
++            uint8_t *dst = result.pixels.data() + static_cast<size_t>(y) * rowPixels * 4u;
++            for (uint32_t x = 0; x < result.width; ++x)
++                dst[x * 4u + 3u] = 0xFFu;
++        }
++    return result;
++}
++
+ GSGpuQuality ps2GsGpuQualityFromEnvironment()
+ {
+     return ps2GsGpuQualityFromEnvironment(std::getenv("PS2X_GS_SSAA"), std::getenv("PS2X_GS_ALTA_RES"),
+@@ -1748,13 +1779,15 @@ std::unique_ptr<GSGpuBackend> ps2GsCreateRequestedGpuBackend()
+     const GSGpuQuality wanted = ps2GsGpuQualityFromEnvironment();
+     const GSGpuQuality quality = backend->Quality();
+     std::fprintf(stderr,
+-                 "[gs:gpu] GS por GPU: paraLLEl-GS en %s (%s); supersampling x%u (pedido x%u), alta_resolucion=%d, "
+-                 "texturas_supersampling=%d\n",
++                 "[gs:gpu] GS por GPU: paraLLEl-GS en %s (%s); supersampling x%u (pedido x%u), alta_resolucion=%u "
++                 "(pedida %u), texturas_supersampling=%d\n",
+                  backend->DeviceName().c_str(), dll.string().c_str(), quality.superSampling, wanted.superSampling,
+-                 quality.highResolution ? 1 : 0, quality.superSampledTextures ? 1 : 0);
+-    if (quality.highResolution && quality.superSampling < 4u)
++                 quality.resolution, wanted.resolution, quality.superSampledTextures ? 1 : 0);
++    if (wanted.resolution != 0u && quality.superSampling < 4u)
+         std::fprintf(stderr, "[gs:gpu] alta_resolucion necesita supersampling = 4 o mas: la imagen sale a su "
+                              "resolucion nativa\n");
++    else if (wanted.resolution >= 2u && quality.superSampling < 16u)
++        std::fprintf(stderr, "[gs:gpu] alta_resolucion = 2 necesita supersampling = 16: la imagen sale al doble\n");
+     g_activeGpuBackend.store(backend.get());
+     return backend;
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_options.cpp b/ps2xRuntime/src/lib/ps2_options.cpp
+index 39543b1..dc0e8e1 100644
+--- a/ps2xRuntime/src/lib/ps2_options.cpp
++++ b/ps2xRuntime/src/lib/ps2_options.cpp
+@@ -235,10 +235,12 @@ namespace ps2x
+              "pixel. Cuanto mas alto, mas trabajo para la tarjeta grafica; con una grafica modesta, baja a 1 o 2. Con\n"
+              "gs = cpu no se usa.",
+              "1"},
+-            {"alta_resolucion", "PS2X_GS_ALTA_RES", "0", {{"0", "0"}, {"1", "1"}}, 0, 0,
+-             "Salida a doble resolucion del GS por GPU: 1 = imagen con el doble de ancho y de alto (mas nitida),\n"
+-             "sacada de las muestras del supersampling, que debe ser 4 o mas; 0 = resolucion nativa. Con gs = cpu no\n"
+-             "se usa.",
++            // resolucion-elegible S2: 2 (4x) is new; an existing 0 or 1 keeps its meaning.
++            {"alta_resolucion", "PS2X_GS_ALTA_RES", "0", {{"0", "0"}, {"1", "1"}, {"2", "2"}}, 0, 0,
++             "Resolucion de salida del GS por GPU, sacada de las muestras del supersampling: 0 = la de la PS2;\n"
++             "1 = el doble de ancho y de alto (mas nitida; supersampling 4 o mas); 2 = cuatro veces (supersampling 16;\n"
++             "mas trabajo: cada fotograma se copia una imagen mayor). Con menos supersampling baja a 1 o a 0. Con\n"
++             "gs = cpu no se usa.",
+              "0"},
+             // Fase 5 (tanda A): also rows of the game's own OPTIONS > AJUSTES PC (src/f1_overrides.cpp).
+             {"saltar_intro", "PS2X_SALTAR_INTRO", "0", {{"0", "0"}, {"1", "1"}}, 0, 0,
+@@ -728,9 +730,23 @@ namespace ps2x
+                         return false;
+                     model.current[other] = model.current[key];
+                 }
++        // resolucion-elegible S2: 4x needs x16, so choosing it raises supersampling (refused while a variable fixes
++        // supersampling under 16); lower supersampling lowers alta_resolucion (under x16 4x -> 2x, under x4 -> PS2).
++        if (key == "alta_resolucion" && text == "2" && model.current["supersampling"] != "16")
++        {
++            if (model.forced.count("supersampling") != 0u)
++                return false;
++            model.current["supersampling"] = "16";
++        }
+         model.current[key] = text;
+-        if (key == "supersampling" && std::atoi(text.c_str()) < 4 && model.forced.count("alta_resolucion") == 0u)
+-            model.current["alta_resolucion"] = "0";
++        if (key == "supersampling" && model.forced.count("alta_resolucion") == 0u)
++        {
++            const int rate = std::atoi(text.c_str());
++            if (rate < 4)
++                model.current["alta_resolucion"] = "0";
++            else if (rate < 16 && model.current["alta_resolucion"] == "2")
++                model.current["alta_resolucion"] = "1";
++        }
+         return true;
+     }
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+index f5899b4..922beb7 100644
+--- a/ps2xRuntime/src/lib/ps2_options_menu.cpp
++++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+@@ -108,8 +108,9 @@ namespace
+                {{"1", "No (x1)"}, {"2", "x2"}, {"4", "x4"}, {"8", "x8"}, {"16", "x16"}},
+                "Bordes más suaves. Cuanto más alto, más trabajo para la tarjeta gráfica; con una gráfica modesta, "
+                "baja a x1 o x2."},
+-              {"alta_resolucion", "Doble resolución", {{"0", "No"}, {"1", "Sí"}},
+-               "La imagen con el doble de ancho y de alto, más nítida. Necesita supersampling x4 o más."},
++              {"alta_resolucion", "Resolución", {{"0", "PS2"}, {"1", "2x"}, {"2", "4x"}},
++               "2x: el doble de ancho y de alto, más nítida; necesita supersampling x4 o más. 4x: cuatro veces; "
++               "necesita supersampling x16 (lo sube) y cuesta más (cada fotograma se copia una imagen mayor)."},
+               // Fase 5 (T7, T8).
+               {"daltonismo", "Filtro para daltonismo",
+                {{"no", "No"}, {"protanopia", "Protanopia (rojo)"}, {"deuteranopia", "Deuteranopia (verde)"},
+@@ -476,7 +477,9 @@ namespace
+             {
+                 GSGpuQuality quality = gpu->Quality();
+                 quality.superSampling = static_cast<uint32_t>(std::atoi(valueOf(model.current, "supersampling").c_str()));
+-                quality.highResolution = valueOf(model.current, "alta_resolucion") == "1" && quality.superSampling >= 4u;
++                quality.resolution = ps2GsGpuResolutionFor(
++                    static_cast<uint32_t>(std::atoi(valueOf(model.current, "alta_resolucion").c_str())),
++                    quality.superSampling);
+                 gpu->SetQuality(quality);
+             }
+         if (changed("volumen"))
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index f5058e1..d10962e 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1647,8 +1647,9 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+         s_scratch.size() >= static_cast<size_t>(width) * height * 4u)
+         ps2x::netplay::offerHostPicture(s_scratch.data(), width, height, static_cast<size_t>(width) * 4u);
+ 
+-    // The texture as large as the frame (at most twice 640x512 on each axis), and the upload buffer as the texture.
+-    EnsureFrameTexture(tex, std::min<uint32_t>(width, FB_WIDTH * 2u), std::min<uint32_t>(height, FB_HEIGHT * 2u));
++    // The texture as large as the frame (at most four times 640x512 on each axis: alta_resolucion 2, resolucion-elegible
++    // S2), and the upload buffer as the texture. The netplay copy above takes up to 4096x4096 (offerHostPicture).
++    EnsureFrameTexture(tex, std::min<uint32_t>(width, FB_WIDTH * 4u), std::min<uint32_t>(height, FB_HEIGHT * 4u));
+     const uint32_t texWidth = static_cast<uint32_t>(tex.width);
+     const uint32_t texHeight = static_cast<uint32_t>(tex.height);
+     s_uploadBuffer.resize(static_cast<size_t>(texWidth) * texHeight * 4u);
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index 281eb20..35f391e 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -234,6 +234,33 @@ void register_ps2_f1_opciones_juego_tests()
+                      "and in English");
+         });
+ 
++        // portes-f106 T6 (F1 06's patch 0256): RESOLUTION PS2/2X/4X replaces DOUBLE RESOLUTION (alta_resolucion 0/1/2).
++        // 4X raises supersampling to X16 in the runtime, so the row rebuilds the page to show it; its help warns that
++        // 4X costs more.
++        tc.Run("PC GRAPHICS: the RESOLUTION row (PS2/2X/4X) after SUPERSAMPLING, rebuilds the page, warns 4X costs more",
++               [](TestCase &t)
++        {
++            const std::string g = f1::opciones_juego::kPaginaGraficosPc;
++            const size_t ssaa = g.find("A.fila(lista, \"supersampling\""),
++                         res = g.find("A.fila(lista, \"alta_resolucion\""), vsync = g.find("A.fila(lista, \"vsync\"");
++            t.IsTrue(ssaa != std::string::npos && res != std::string::npos && vsync != std::string::npos, "the three rows");
++            t.IsTrue(ssaa < res && res < vsync, "supersampling, resolution, V-Sync");
++            t.IsTrue(contiene(g.c_str(), "A.fila(lista, \"alta_resolucion\", T(\"RESOLUCI\\195\\147N\", \"RESOLUTION\"), "
++                                 "{{\"PS2\", 0}, {\"2X\", 1}, {\"4X\", 2}},"),
++                     "its label, Spanish and English, and PS2/2X/4X = 0/1/2");
++            t.IsTrue(contiene(g.c_str(), "4X: cuatro veces; sube el supersampling a X16 y cuesta m\\195\\161s (copia una imagen "
++                                 "mayor cada fotograma).\","),
++                     "the help warns that 4X costs more (Spanish)");
++            t.IsTrue(contiene(g.c_str(), "4X: four times; raises supersampling to X16 and costs more (copies a bigger picture "
++                                 "every frame).\"), A.rehacer)"),
++                     "and in English; the row rebuilds the page (4X raises SUPERSAMPLING to X16)");
++            t.IsFalse(contiene(g.c_str(), "DOBLE RESOLUCI") || contiene(g.c_str(), "DOUBLE RESOLUTION"), "no DOUBLE RESOLUTION left");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "Filtro de imagen, supersampling, resoluci\\195\\179n, "),
++                     "the list's help for PC GRAPHICS names it (Spanish)");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "Image filter, supersampling, resolution, "),
++                     "and in English");
++        });
++
+         // multinucleo T5, PRESERVE: PC GRAPHICS' DEFAULT VALUES (ps2x:por_defecto with clavesPagina(1)) still resets its
+         // six earlier rows to their defaults and leaves the other pages' options as they were.
+         tc.Run("PC GRAPHICS: DEFAULT VALUES still resets its earlier rows and nothing of the other pages", [](TestCase &t)
+@@ -411,7 +438,7 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaGraficosPc, "\"X16\", 16}},"), "SUPERSAMPLING values");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaGraficosPc,
+                               "the more work for the graphics card.\"), A.rehacer)"),
+-                     "SUPERSAMPLING rebuilds the page (it may turn DOUBLE RESOLUTION off)");
++                     "SUPERSAMPLING rebuilds the page (it may lower RESOLUTION)");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaPantallaPc, "G(\"ps2x:ventanas\")"), "window sizes from the host");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaPantallaPc, "G(\"ps2x:gs_en_uso\") == 1"),
+                      "GS: the one not in use says ON RESTART");
+diff --git a/ps2xTest/src/ps2_gs_gpu_tests.cpp b/ps2xTest/src/ps2_gs_gpu_tests.cpp
+index 5d35e6b..d0bb706 100644
+--- a/ps2xTest/src/ps2_gs_gpu_tests.cpp
++++ b/ps2xTest/src/ps2_gs_gpu_tests.cpp
+@@ -267,7 +267,8 @@ namespace
+ 
+     // Pixels of big (twice the size of small on each axis) that differ from the small pixel they come from
+     // (each small pixel covers 2x2 big ones); the first one in first.
+-    size_t differencesFromDoubled(const PresentationFrame &small, const PresentationFrame &big, std::string &first)
++    size_t differencesFromDoubled(const PresentationFrame &small, const PresentationFrame &big, std::string &first,
++                                  uint32_t factor = 2u)
+     {
+         size_t different = 0u;
+         first = "none";
+@@ -275,7 +276,7 @@ namespace
+             for (uint32_t x = 0; x < big.width; ++x)
+             {
+                 const uint8_t *expected =
+-                    small.pixels.data() + (static_cast<size_t>(y / 2u) * rowPixelsOf(small) + x / 2u) * 4u;
++                    small.pixels.data() + (static_cast<size_t>(y / factor) * rowPixelsOf(small) + x / factor) * 4u;
+                 const uint8_t *actual = big.pixels.data() + (static_cast<size_t>(y) * rowPixelsOf(big) + x) * 4u;
+                 if (std::memcmp(expected, actual, 4u) == 0)
+                     continue;
+@@ -588,7 +589,7 @@ void register_ps2_gs_gpu_tests()
+             }
+             const std::string text = ps2x::defaultOptionsText();
+             t.IsTrue(text.find("# Supersampling del GS por GPU") != std::string::npos, "supersampling has its comment");
+-            t.IsTrue(text.find("# Salida a doble resolucion del GS por GPU") != std::string::npos,
++            t.IsTrue(text.find("# Resolucion de salida del GS por GPU") != std::string::npos,
+                      "alta_resolucion has its comment");
+             const auto settings = settingsOf(ps2x::parseOptions("supersampling = 16\nalta_resolucion = 1\n"), kNoEnvironment);
+             t.Equals(settings.at("PS2X_GS_SSAA"), std::string("16"), "supersampling = 16 -> PS2X_GS_SSAA=16");
+@@ -608,10 +609,10 @@ void register_ps2_gs_gpu_tests()
+             t.IsTrue(settings.count("PS2X_GS_ALTA_RES") == 0u, "PS2X_GS_ALTA_RES already set wins over the file");
+ 
+             const ps2x::OptionsFile bad =
+-                ps2x::parseOptions("supersampling = 3\nalta_resolucion = 2\n", "opciones.ini", true);
++                ps2x::parseOptions("supersampling = 3\nalta_resolucion = 3\n", "opciones.ini", true);
+             t.Equals(bad.values.at("supersampling"), std::string("1"), "supersampling falls back to 1 in development");
+             t.Equals(bad.values.at("alta_resolucion"), std::string("0"), "alta_resolucion falls back to 0 in development");
+-            const ps2x::OptionsFile badPlayer = ps2x::parseOptions("supersampling = 3\nalta_resolucion = 2\n");
++            const ps2x::OptionsFile badPlayer = ps2x::parseOptions("supersampling = 3\nalta_resolucion = 3\n");
+             t.Equals(badPlayer.values.at("supersampling"), std::string("2"), "supersampling falls back to 2 for the player");
+             t.Equals(badPlayer.values.at("alta_resolucion"), std::string("0"), "alta_resolucion falls back to 0 for the player");
+             const ps2x::OptionsFile missing = ps2x::parseOptions("filtro = nitido\n");
+@@ -625,16 +626,29 @@ void register_ps2_gs_gpu_tests()
+             t.IsTrue(bad.warnings.size() == 2u &&
+                          bad.warnings[0] == "[opciones] opciones.ini:1: valor no valido '3' para supersampling; se usa 1 "
+                                             "(valores: 1, 2, 4, 8, 16)" &&
+-                         bad.warnings[1] == "[opciones] opciones.ini:2: valor no valido '2' para alta_resolucion; se usa 0 "
+-                                            "(valores: 0, 1)",
++                         bad.warnings[1] == "[opciones] opciones.ini:2: valor no valido '3' para alta_resolucion; se usa 0 "
++                                            "(valores: 0, 1, 2)",
+                      "the warnings name the values");
+         });
+ 
++        tc.Run("alta_resolucion = 2 (4x) is a valid value of opciones.ini and becomes PS2X_GS_ALTA_RES=2", [](TestCase &t)
++        {
++            const ps2x::OptionsFile four = ps2x::parseOptions("supersampling = 16\nalta_resolucion = 2\n");
++            t.Equals(four.values.at("alta_resolucion"), std::string("2"), "alta_resolucion = 2 is kept");
++            t.IsTrue(four.warnings.empty(), "without warnings");
++            const auto settings = settingsOf(four, kNoEnvironment);
++            t.IsTrue(settings.count("PS2X_GS_ALTA_RES") == 1u && settings.at("PS2X_GS_ALTA_RES") == "2",
++                     "alta_resolucion = 2 -> PS2X_GS_ALTA_RES=2");
++            const ps2x::OptionsFile old = ps2x::parseOptions("supersampling = 16\nalta_resolucion = 1\n");
++            t.Equals(old.values.at("alta_resolucion"), std::string("1"), "an old alta_resolucion = 1 keeps its value");
++            t.IsTrue(old.warnings.empty(), "also without warnings");
++        });
++
+         tc.Run("the GPU quality comes from PS2X_GS_SSAA, PS2X_GS_ALTA_RES and PS2X_GS_SSAA_TEXTURAS", [](TestCase &t)
+         {
+             const GSGpuQuality none = ps2GsGpuQualityFromEnvironment(nullptr, nullptr, nullptr);
+             t.Equals(none.superSampling, 1u, "unset: 1x");
+-            t.IsTrue(!none.highResolution && !none.superSampledTextures, "unset: no high resolution, no textures");
++            t.IsTrue(none.resolution == 0u && !none.superSampledTextures, "unset: no high resolution, no textures");
+             for (const char *rate : {"1", "2", "4", "8", "16"})
+                 t.Equals(ps2GsGpuQualityFromEnvironment(rate, nullptr, nullptr).superSampling,
+                          static_cast<uint32_t>(std::atoi(rate)), std::string("rate ") + rate);
+@@ -642,8 +656,95 @@ void register_ps2_gs_gpu_tests()
+                 t.Equals(ps2GsGpuQualityFromEnvironment(rate, nullptr, nullptr).superSampling, 1u,
+                          std::string("a bad rate is 1x: '") + rate + "'");
+             const GSGpuQuality all = ps2GsGpuQualityFromEnvironment("16", "1", "1");
+-            t.IsTrue(all.superSampling == 16u && all.highResolution && all.superSampledTextures, "16, 1, 1");
+-            t.IsTrue(!ps2GsGpuQualityFromEnvironment("16", "0", "0").highResolution, "alta 0");
++            t.IsTrue(all.superSampling == 16u && all.resolution == 1u && all.superSampledTextures, "16, 1, 1");
++            t.Equals(ps2GsGpuQualityFromEnvironment("16", "0", "0").resolution, 0u, "alta 0");
++            t.Equals(ps2GsGpuQualityFromEnvironment("16", "2", "0").resolution, 2u, "alta 2: four times");
++            for (const char *bad : {"3", "-1", "x2", ""})
++                t.Equals(ps2GsGpuQualityFromEnvironment("16", bad, "0").resolution, 0u,
++                         std::string("a bad alta_resolucion is 0: '") + bad + "'");
++        });
++
++        tc.Run("alta_resolucion 2 needs 16x supersampling and 1 needs 4x: below that it goes down a level", [](TestCase &t)
++        {
++            t.Equals(ps2GsGpuResolutionFor(2u, 16u), 2u, "2 with 16x: four times");
++            t.Equals(ps2GsGpuResolutionFor(2u, 8u), 1u, "2 with 8x: twice");
++            t.Equals(ps2GsGpuResolutionFor(2u, 4u), 1u, "2 with 4x: twice");
++            t.Equals(ps2GsGpuResolutionFor(2u, 2u), 0u, "2 with 2x: native");
++            t.Equals(ps2GsGpuResolutionFor(2u, 1u), 0u, "2 with 1x: native");
++            t.Equals(ps2GsGpuResolutionFor(3u, 16u), 2u, "above 2 counts as 2");
++            // As before: 1 is twice from 4x, also with 16x (16x no longer means four times by itself).
++            t.Equals(ps2GsGpuResolutionFor(1u, 16u), 1u, "1 with 16x: still twice");
++            t.Equals(ps2GsGpuResolutionFor(1u, 4u), 1u, "1 with 4x: twice");
++            t.Equals(ps2GsGpuResolutionFor(1u, 2u), 0u, "1 with 2x: native");
++            t.Equals(ps2GsGpuResolutionFor(0u, 16u), 0u, "0 with 16x: native");
++        });
++
++        tc.Run("alta_resolucion levels map to the DLL's scanout flags HIGH_RES (1 << 5) and FULL_RES (1 << 8)", [](TestCase &t)
++        {
++            constexpr uint32_t kHighRes = 1u << 5, kFullRes = 1u << 8, kOthers = (1u << 0) | (1u << 4) | (1u << 6);
++            t.Equals(ps2GsGpuScanoutFlagsFor(kOthers, 2u), kOthers | kHighRes | kFullRes, "2: HIGH_RES and FULL_RES");
++            t.Equals(ps2GsGpuScanoutFlagsFor(kOthers, 1u), kOthers | kHighRes, "1: HIGH_RES only, as before");
++            t.Equals(ps2GsGpuScanoutFlagsFor(kOthers | kHighRes | kFullRes, 1u), kOthers | kHighRes,
++                     "from 2 down to 1 clears FULL_RES");
++            t.Equals(ps2GsGpuScanoutFlagsFor(kOthers | kHighRes | kFullRes, 0u), kOthers, "0 clears both");
++            t.Equals(ps2GsGpuScanoutFlagsFor(kOthers, 0u), kOthers, "the other flags are kept");
++        });
++
++        tc.Run("the host frame takes the DLL's picture at scale 1, 2 and 4", [](TestCase &t)
++        {
++            const auto picture = [](uint32_t width, uint32_t height) {
++                std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4u);
++                for (size_t i = 0; i < rgba.size(); ++i)
++                    rgba[i] = static_cast<uint8_t>(i * 7u + i / 4096u);
++                return rgba;
++            };
++            const auto samePixels = [](const PresentationFrame &frame, const std::vector<uint8_t> &rgba, uint32_t width) {
++                const uint32_t row = frame.rowPixels == 0u ? 640u : frame.rowPixels;
++                for (uint32_t y = 0; y < frame.height; ++y)
++                    for (uint32_t x = 0; x < frame.width; ++x)
++                    {
++                        const uint8_t *got = frame.pixels.data() + (static_cast<size_t>(y) * row + x) * 4u;
++                        const uint8_t *want = rgba.data() + (static_cast<size_t>(y) * width + x) * 4u;
++                        if (std::memcmp(got, want, 3u) != 0 || got[3] != 0xFFu)
++                            return false;
++                    }
++                return true;
++            };
++            const std::vector<uint8_t> four = picture(2048u, 2048u);
++            const PresentationFrame big = ps2GsGpuHostFrame(four.data(), 2048u, 2048u, 4u, false);
++            t.Equals(big.width, 2048u, "scale 4: 2048 wide");
++            t.Equals(big.height, 2048u, "scale 4: 2048 lines");
++            t.Equals(big.rowPixels, 2048u, "scale 4: rows packed");
++            t.Equals(big.pixels.size(), size_t{2048u * 2048u * 4u}, "scale 4: exactly the picture's pixels");
++            t.IsTrue(big.pixels.size() == size_t{2048u * 2048u * 4u} && samePixels(big, four, 2048u),
++                     "scale 4: the same pixels, alpha 0xFF");
++            const std::vector<uint8_t> wide = picture(3000u, 2100u);
++            const PresentationFrame capped = ps2GsGpuHostFrame(wide.data(), 3000u, 2100u, 4u, false);
++            t.IsTrue(capped.width == 2560u && capped.height == 2048u && capped.rowPixels == 2560u,
++                     "scale 4: at most 2560x2048 (" + std::to_string(capped.width) + "x" +
++                         std::to_string(capped.height) + ")");
++            t.IsTrue(capped.pixels.size() == size_t{2560u * 2048u * 4u} && samePixels(capped, wide, 3000u),
++                     "scale 4: the top left of a bigger picture");
++
++            // As before: scale 2 packed rows up to 1280x1024, scale 1 the usual 640-pixel rows.
++            const std::vector<uint8_t> two = picture(1024u, 1024u);
++            const PresentationFrame doubled = ps2GsGpuHostFrame(two.data(), 1024u, 1024u, 2u, false);
++            t.IsTrue(doubled.width == 1024u && doubled.height == 1024u && doubled.rowPixels == 1024u &&
++                         doubled.pixels.size() == size_t{1024u * 1024u * 4u} && samePixels(doubled, two, 1024u),
++                     "scale 2: 1024x1024 packed, as before");
++            const PresentationFrame twoCapped = ps2GsGpuHostFrame(four.data(), 2048u, 2048u, 2u, false);
++            t.IsTrue(twoCapped.width == 1280u && twoCapped.height == 1024u, "scale 2: still at most 1280x1024");
++            const std::vector<uint8_t> one = picture(512u, 448u);
++            const PresentationFrame native = ps2GsGpuHostFrame(one.data(), 512u, 448u, 1u, false);
++            t.IsTrue(native.width == 512u && native.height == 448u && native.rowPixels == 0u &&
++                         native.pixels.size() == size_t{640u * 512u * 4u} && samePixels(native, one, 512u),
++                     "scale 1: the usual 640x512 frame, as before");
++            const PresentationFrame odd = ps2GsGpuHostFrame(two.data(), 1024u, 1024u, 3u, false);
++            t.IsTrue(odd.width == 640u && odd.height == 512u && odd.rowPixels == 0u, "scale 3 counts as 1");
++            const PresentationFrame composed = ps2GsGpuHostFrame(four.data(), 2048u, 2048u, 4u, true);
++            t.IsTrue(composed.pixels.size() == size_t{2048u * 2048u * 4u} &&
++                         std::memcmp(composed.pixels.data(), four.data(), four.size()) == 0,
++                     "a composed picture keeps its alpha");
+         });
+ 
+         tc.Run("with gs = cpu the GPU quality options are ignored with one log line", [](TestCase &t)
+@@ -688,7 +789,7 @@ void register_ps2_gs_gpu_tests()
+             std::unique_ptr<GSGpuBackend> backend = testGpuBackend();
+             if (!backend)
+                 return;
+-            t.IsTrue(backend->Quality().highResolution, "high resolution in use");
++            t.Equals(backend->Quality().resolution, 1u, "high resolution in use");
+             std::vector<uint8_t> vram = testFrameVram(512u, 512u);
+             GSCpuBackend cpu;
+             cpu.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+@@ -708,6 +809,39 @@ void register_ps2_gs_gpu_tests()
+                      "each CPU pixel doubled (first difference at " + first + ")");
+         });
+ 
++        tc.Run("alta_resolucion 2 with 16x supersampling scans out exactly four times the native size", [](TestCase &t)
++        {
++            ScopedEnvironment rate("PS2X_GS_SSAA", "16");
++            ScopedEnvironment high("PS2X_GS_ALTA_RES", "2");
++            std::unique_ptr<GSGpuBackend> backend = testGpuBackend();
++            if (!backend)
++                return;
++            if (backend->Quality().superSampling < 16u)
++            {
++                std::cout << "    [Skipped] this GPU runs at most " << backend->Quality().superSampling
++                          << "x: no 4x scanout" << std::endl;
++                return;
++            }
++            t.Equals(backend->Quality().resolution, 2u, "four times in use");
++            std::vector<uint8_t> vram = testFrameVram(512u, 512u);
++            GSCpuBackend cpu;
++            cpu.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
++            backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
++            const GSPresentationRequest request = f1Request();
++            const PresentationFrame native = cpu.Present(request);
++            const PresentationFrame frame = gpuScanout(*backend, request);
++            t.Equals(frame.width, 2048u, "2048 pixels wide");
++            t.Equals(frame.height, 2048u, "2048 lines");
++            t.Equals(frame.rowPixels, 2048u, "rows packed");
++            t.Equals(frame.pixels.size(), size_t{2048u * 2048u * 4u}, "exactly the frame's pixels");
++            if (frame.width != 2048u || frame.height != 2048u || frame.pixels.size() != size_t{2048u * 2048u * 4u})
++                return;
++            // Uploaded (not drawn) pixels have no super samples: each one is scanned out as 4x4.
++            std::string first;
++            t.Equals(differencesFromDoubled(native, frame, first, 4u), size_t{0},
++                     "each CPU pixel four times (first difference at " + first + ")");
++        });
++
+         tc.Run("alta_resolucion below 4x keeps the native size", [](TestCase &t)
+         {
+             ScopedEnvironment rate("PS2X_GS_SSAA", "2");
+@@ -737,11 +871,11 @@ void register_ps2_gs_gpu_tests()
+ 
+             GSGpuQuality wanted{};
+             wanted.superSampling = 16u;
+-            wanted.highResolution = true;
++            wanted.resolution = 1u;
+             const GSGpuQuality applied = backend->SetQuality(wanted);
+             t.IsTrue(applied.superSampling >= 4u, "raised from 1x (the GPU's top rate: " +
+                                                       std::to_string(applied.superSampling) + "x)");
+-            t.IsTrue(applied.highResolution, "high resolution on");
++            t.Equals(applied.resolution, 1u, "high resolution on (twice, also with 16x)");
+             PresentationFrame frame{};
+             for (int attempt = 0; attempt < 100 && frame.width != 1024u; ++attempt)
+                 frame = gpuScanout(*backend, request);
+@@ -749,7 +883,7 @@ void register_ps2_gs_gpu_tests()
+             t.Equals(frame.height, 1024u, "1024 lines after SetQuality");
+ 
+             const GSGpuQuality back = backend->SetQuality(GSGpuQuality{});
+-            t.IsTrue(back.superSampling == 1u && !back.highResolution, "back to 1x without high resolution");
++            t.IsTrue(back.superSampling == 1u && back.resolution == 0u, "back to 1x without high resolution");
+             for (int attempt = 0; attempt < 100 && frame.width != 512u; ++attempt)
+                 frame = gpuScanout(*backend, request);
+             t.Equals(frame.width, 512u, "512 wide again");
+diff --git a/ps2xTest/src/ps2_options_menu_tests.cpp b/ps2xTest/src/ps2_options_menu_tests.cpp
+index d4a7fde..0900550 100644
+--- a/ps2xTest/src/ps2_options_menu_tests.cpp
++++ b/ps2xTest/src/ps2_options_menu_tests.cpp
+@@ -364,6 +364,41 @@ void register_ps2_options_menu_tests()
+             t.IsTrue(ps2x::menuHasChanges(model), "changes to save");
+         });
+ 
++        tc.Run("alta_resolucion 2 (4x) raises supersampling to x16 and lowering supersampling lowers it", [](TestCase &t)
++        {
++            ps2x::OptionsMenuModel model = ps2x::makeOptionsMenuModel("", false, {}, environmentOf({}));
++            t.IsTrue(ps2x::setMenuOption(model, "supersampling", "4"), "x4");
++            t.IsTrue(ps2x::setMenuOption(model, "alta_resolucion", "1"), "2x");
++            t.Equals(model.current.at("supersampling"), std::string("4"), "2x keeps x4, as before");
++            t.IsTrue(ps2x::setMenuOption(model, "alta_resolucion", "2"), "4x");
++            t.Equals(model.current.at("alta_resolucion"), std::string("2"), "is 4x");
++            t.Equals(model.current.at("supersampling"), std::string("16"), "4x raises supersampling to x16");
++            t.IsTrue(ps2x::setMenuOption(model, "supersampling", "8"), "x8");
++            t.Equals(model.current.at("alta_resolucion"), std::string("1"), "under x16 4x becomes 2x");
++            t.IsTrue(ps2x::setMenuOption(model, "supersampling", "16"), "x16 again");
++            t.Equals(model.current.at("alta_resolucion"), std::string("1"), "it stays 2x when going back up");
++            t.IsTrue(ps2x::setMenuOption(model, "alta_resolucion", "2"), "4x again");
++            t.IsTrue(ps2x::setMenuOption(model, "supersampling", "2"), "x2");
++            t.Equals(model.current.at("alta_resolucion"), std::string("0"), "under x4 4x becomes PS2");
++            t.IsFalse(ps2x::setMenuOption(model, "alta_resolucion", "3"), "3 is not a choice");
++            t.Equals(model.current.at("alta_resolucion"), std::string("0"), "unchanged");
++
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "supersampling", 4.0f), "x4 as a number");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "alta_resolucion", 2.0f), "4x as a number (the game's row)");
++            t.Equals(model.current.at("supersampling"), std::string("16"), "also raises supersampling to x16");
++            t.IsFalse(ps2x::setMenuOptionNumber(model, "alta_resolucion", 3.0f), "3 is not a choice either");
++            t.Equals(model.current.at("alta_resolucion"), std::string("2"), "still 4x");
++
++            const Environment environment = {{"PS2X_GS_SSAA", "8"}};
++            ps2x::OptionsMenuModel forced = ps2x::makeOptionsMenuModel(
++                "", false, ps2x::optionsForcedByEnvironment(environmentOf(environment)), environmentOf(environment));
++            t.IsFalse(ps2x::setMenuOption(forced, "alta_resolucion", "2"),
++                      "no 4x while PS2X_GS_SSAA fixes supersampling under x16");
++            t.Equals(forced.current.at("alta_resolucion"), std::string("0"), "alta_resolucion unchanged");
++            t.Equals(forced.current.at("supersampling"), std::string("8"), "supersampling unchanged");
++            t.IsTrue(ps2x::setMenuOption(forced, "alta_resolucion", "1"), "2x is still possible");
++        });
++
+         tc.Run("discard goes back to the saved values and defaults to the mode's defaults", [](TestCase &t)
+         {
+             const Environment environment = {{"PS2X_VOLUMEN", "10"}};

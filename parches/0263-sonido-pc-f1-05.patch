@@ -1,0 +1,285 @@
+diff --git a/ps2xRuntime/include/ps2_options.h b/ps2xRuntime/include/ps2_options.h
+index 9d884c0..9ad3ea3 100644
+--- a/ps2xRuntime/include/ps2_options.h
++++ b/ps2xRuntime/include/ps2_options.h
+@@ -184,4 +184,10 @@ namespace ps2x
+     // The value a number stands for (rounded to the nearest integer), through setMenuOption. alta_resolucion = 1 also
+     // needs highResolutionAvailable, as the ImGui window's row.
+     bool setMenuOptionNumber(OptionsMenuModel &model, const std::string &key, float number);
++    // portes-f106 T4 (F1 06's patch 0261): the game's row number (menuOptionNumber) of an option as its variable says
++    // now, else its default (a model of no file with the options forced by getEnvironment). For the options read once
++    // when the game starts (audio_backend, registro: applyOptionsFile sets their variables first) it is the value in
++    // use, so OPTIONS > PC SOUND marks the others "(ON RESTART)". False (number unchanged) as menuOptionNumber.
++    bool optionNumberInUse(const std::string &key, bool development,
++                           const std::function<const char *(const char *)> &getEnvironment, float &number);
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_options.cpp b/ps2xRuntime/src/lib/ps2_options.cpp
+index f4f9a3d..39543b1 100644
+--- a/ps2xRuntime/src/lib/ps2_options.cpp
++++ b/ps2xRuntime/src/lib/ps2_options.cpp
+@@ -249,8 +249,9 @@ namespace ps2x
+              "mucho 64 ms si hay cortes) o alta (128 ms fijos, para un PC lento)."},
+             {"audio_mono", "PS2X_AUDIO_MONO", "0", {{"0", "0"}, {"1", "1"}}, 0, 0,
+              "Sonido: 0 = estereo; 1 = mono (los dos canales juntos, para un solo altavoz o un solo oido)."},
+-            // Linux/Proton audio (patch 0262, ps2_audio_sistema.h): read once when the window opens, so it is only in
+-            // this file (no row of the game's pages nor of the F2 window).
++            // Linux/Proton audio (patch 0262, ps2_audio_sistema.h): read once when the window opens. A row of the
++            // game's OPTIONS > PC SOUND since portes-f106 T4, "(ON RESTART)" off the value in use (optionNumberInUse);
++            // not in the F2 window.
+             {"audio_backend", "PS2X_AUDIO_BACKEND", "auto",
+              {{"auto", "auto"}, {"wasapi", "wasapi"}, {"directsound", "directsound"}, {"winmm", "winmm"}}, 0, 0,
+              "Sistema de audio de Windows: auto (prueba WASAPI, luego DirectSound y luego WinMM, y se queda con el\n"
+@@ -864,6 +865,14 @@ namespace ps2x
+         return false;
+     }
+ 
++    bool optionNumberInUse(const std::string &key, bool development,
++                           const std::function<const char *(const char *)> &getEnvironment, float &number)
++    {
++        const OptionsMenuModel model =
++            makeOptionsMenuModel("", development, optionsForcedByEnvironment(getEnvironment), getEnvironment);
++        return menuOptionNumber(model, key, number);
++    }
++
+     bool setMenuOptionNumber(OptionsMenuModel &model, const std::string &key, float number)
+     {
+         const OptionSpec *spec = findSpec(key);
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index b247e12..281eb20 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -146,21 +146,27 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(cuerpo("=ps2x:GRAFICOS-PC") == f1::opciones_juego::kPaginaGraficosPc, "any case (claveTrozo)");
+             t.IsTrue(cuerpo("=ps2x:controles-pc") == f1::opciones_juego::kPaginaControlesPc,
+                      "PC CONTROLS (controles-pc T5)");
++            t.IsTrue(cuerpo("=ps2x:sonido-pc") == f1::opciones_juego::kPaginaSonidoPc,
++                     "PC SOUND (portes-f106 T4)");
+             t.IsTrue(cuerpo("=ps2x:juego-en-red") == nullptr, "F1 06's PC NETPLAY: not in F1 05");
+             t.IsTrue(cuerpo("=ps2x:" + kPantalla) == nullptr, "a game chunk's original is no page");
+             t.IsTrue(f1::opciones_juego::cuerpoPagina("") == nullptr, "empty");
+             const std::string host = f1::opciones_juego::kExtensionPantalla;
+             for (const char *nombre : {"=ps2x:opciones-pc", "=ps2x:graficos-pc", "=ps2x:ajustes-pc", "=ps2x:pantalla-pc",
+-                                       "=ps2x:controles-pc"})
++                                       "=ps2x:controles-pc", "=ps2x:sonido-pc"})
+                 t.IsTrue(host.find(std::string("\"") + nombre + "\"") != std::string::npos,
+                          std::string("the host asks for ") + nombre);
+             t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[1] = \"=ps2x:graficos-pc\", [2] = \"=ps2x:ajustes-pc\", "
+                                                                        "[3] = \"=ps2x:pantalla-pc\",\n    [5] = \"=ps2x:opciones-pc\""),
+                      "page numbers: 1 graphics, 2 settings, 3 display, 5 the list");
+-            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[5] = \"=ps2x:opciones-pc\", [6] = \"=ps2x:controles-pc\"}"),
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[5] = \"=ps2x:opciones-pc\", [6] = \"=ps2x:controles-pc\","),
+                      "6 PC CONTROLS, the runtime's controls page (gameOptionsPageKeys(6))");
+             t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[6] = {\"CONTROLES PC\", \"PC CONTROLS\"}"),
+                      "its title, Spanish and English");
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[7] = \"=ps2x:sonido-pc\"}"),
++                     "7 PC SOUND (F1 06's page number)");
++            t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "[7] = {\"SONIDO PC\", \"PC SOUND\"}}"),
++                     "its title, Spanish and English");
+         });
+ 
+         tc.Run("PC pages: the runtime options of pages 1-3 (only those F1 05's runtime applies), none for 0, 5 or others",
+@@ -172,9 +178,9 @@ void register_ps2_f1_opciones_juego_tests()
+                            "multinucleo"},
+                      "1 PC GRAPHICS (T9: the FPS counter between V-Sync and the screen mode, as in F1 06; multinucleo "
+                      "T5: MULTI-CORE PROCESSING last)");
+-            t.IsTrue(f1::opciones_juego::clavesPagina(2) ==
+-                         V{"volumen", "latencia_audio", "audio_mono", "vibracion", "fov"},
+-                     "2 PC SETTINGS (T10: the field of view after the vibration)");
++            t.IsTrue(f1::opciones_juego::clavesPagina(2) == V{"volumen", "vibracion", "fov"},
++                     "2 PC SETTINGS (T10: the field of view after the vibration; portes-f106 T4: the audio latency and "
++                     "output moved to PC SOUND)");
+             t.IsTrue(f1::opciones_juego::clavesPagina(3) == V{"aspecto", "tamano_ventana", "gs"}, "3 PC DISPLAY");
+             t.IsTrue(f1::opciones_juego::clavesPagina(0).empty(), "0: the game's rows");
+             t.IsTrue(f1::opciones_juego::clavesPagina(5).empty(), "5: the list");
+@@ -185,7 +191,13 @@ void register_ps2_f1_opciones_juego_tests()
+                      "6 PC CONTROLS: the six driving buttons and the dead zone");
+             t.IsTrue(f1::opciones_juego::clavesPagina(6) == ps2x::gameOptionsPageKeys(6),
+                      "6: the same keys as the runtime's controls page (recordar/descartar/por_defecto)");
+-            t.IsTrue(f1::opciones_juego::clavesPagina(7).empty(), "7: none");
++            t.IsTrue(f1::opciones_juego::clavesPagina(7) ==
++                         V{"latencia_audio", "audio_mono", "audio_backend", "registro"},
++                     "7 PC SOUND: the latency and the output (live), the audio system and the log (on restart)");
++            for (const std::string &clave : f1::opciones_juego::clavesPagina(7))
++                t.IsTrue(contiene(f1::opciones_juego::kPaginaSonidoPc, "lista, \"" + clave + "\""),
++                         "page 7 has the row " + clave);
++            t.IsTrue(f1::opciones_juego::clavesPagina(8).empty(), "8: none");
+             t.IsTrue(f1::opciones_juego::clavesPagina(-1).empty(), "negative");
+             const char *cuerpos[] = {nullptr, f1::opciones_juego::kPaginaGraficosPc, f1::opciones_juego::kPaginaAjustesPc,
+                                      f1::opciones_juego::kPaginaPantallaPc};
+@@ -288,20 +300,106 @@ void register_ps2_f1_opciones_juego_tests()
+             for (const char *ayudante : {"A.fila(", "A.deslizador(", "A.defecto("})
+                 for (size_t at = a.find(ayudante); at != std::string::npos; at = a.find(ayudante, at + 1))
+                     ++filas;
+-            t.Equals(filas, size_t(6u), "5 rows and DEFAULT VALUES (F1 05 spaces rows 30 px: at most 7)");
++            t.Equals(filas, size_t(4u), "3 rows and DEFAULT VALUES (portes-f106 T4: the latency and the output on PC SOUND)");
++            t.IsFalse(contiene(f1::opciones_juego::kPaginaAjustesPc, "latencia_audio") ||
++                          contiene(f1::opciones_juego::kPaginaAjustesPc, "audio_mono"),
++                      "no audio rows left on PC SETTINGS");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc,
+-                              "Volumen, latencia del sonido, sonido mono, vibraci\\195\\179n y campo de visi\\195\\179n."),
++                              "Volumen, vibraci\\195\\179n y campo de visi\\195\\179n."),
+                      "the list's help for PC SETTINGS names it (Spanish)");
+-            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc,
+-                              "Volume, audio latency, mono sound, vibration and field of view."),
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "Volume, vibration and field of view."),
++                     "and in English");
++        });
++
++        // portes-f106 T4 (F1 06's opciones-nativas S3, its patch 0261): PC SOUND, page 7. The audio latency and the
++        // sound output (from PC SETTINGS, live), then the audio system (audio_backend, patch 0262) and the log
++        // (registro, PS2X_LOG), read once at start: "(AL REINICIAR)" on the values that are not the one in use
++        // (ps2x:<key>_en_uso, f1_overrides.cpp; ps2x::optionNumberInUse). Unlike F1 06 it is in the pause too, where
++        // F1 05's PC SETTINGS (which had the latency and the output) also is.
++        tc.Run("PC SOUND: latency, output, audio system and log (these two on restart), DEFAULT VALUES; the list's last entry",
++               [](TestCase &t)
++        {
++            const std::string s = f1::opciones_juego::kPaginaSonidoPc;
++            const size_t latencia = s.find("A.fila(lista, \"latencia_audio\""), mono = s.find("A.fila(lista, \"audio_mono\""),
++                         sistema = s.find("A.fila(lista, \"audio_backend\""), registro = s.find("A.fila(lista, \"registro\""),
++                         defecto = s.find("A.defecto(lista, ");
++            t.IsTrue(latencia != std::string::npos && mono != std::string::npos && sistema != std::string::npos &&
++                         registro != std::string::npos && defecto != std::string::npos,
++                     "the five rows");
++            t.IsTrue(latencia < mono && mono < sistema && sistema < registro && registro < defecto,
++                     "latency, output, audio system, log, DEFAULT VALUES");
++            t.IsTrue(contiene(s.c_str(), "A.fila(lista, \"latencia_audio\", T(\"LATENCIA DEL SONIDO\", \"AUDIO LATENCY\"),\n"
++                                 "    {{T(\"AUTOM\\195\\129TICA\", \"AUTOMATIC\"), 0}, {T(\"BAJA\", \"LOW\"), 1}, {T(\"ALTA\", \"HIGH\"), 2}},"),
++                     "the latency row as it was on PC SETTINGS");
++            t.IsTrue(contiene(s.c_str(), "Autom\\195\\161tica: de 43 a 128 ms seg\\195\\186n el PC. Baja: 43 ms. Alta: 128 ms, para un PC lento."),
++                     "its help kept (Spanish)");
++            t.IsTrue(contiene(s.c_str(), "A.fila(lista, \"audio_mono\", T(\"SALIDA DE SONIDO\", \"SOUND OUTPUT\"), {{T(\"EST\\195\\137REO\", \"STEREO\"), 0}, {\"MONO\", 1}},"),
++                     "the output row as it was on PC SETTINGS");
++            t.IsTrue(contiene(s.c_str(), "Mono: both channels together, for a single speaker or one ear."), "its help kept (English)");
++            t.IsTrue(contiene(s.c_str(), "A.fila(lista, \"audio_backend\", T(\"SISTEMA DE AUDIO\", \"AUDIO SYSTEM\"),\n"
++                                 "    alReiniciar({{\"AUTO\", 0}, {\"WASAPI\", 1}, {\"DIRECTSOUND\", 2}, {\"WINMM\", 3}}, \"audio_backend\"),"),
++                     "AUDIO SYSTEM: AUTO, WASAPI, DIRECTSOUND, WINMM (the runtime's 0-3)");
++            t.IsTrue(contiene(s.c_str(), "AUTO prueba WASAPI, DIRECTSOUND y WINMM. En Linux (Proton o Wine), si no hay sonido, prueba "
++                                 "DIRECTSOUND o WINMM. Se aplica al reiniciar el juego."),
++                     "its help (Spanish, F1 06's)");
++            t.IsTrue(contiene(s.c_str(), "AUTO tries WASAPI, DIRECTSOUND and WINMM. On Linux (Proton or Wine), if there is no sound, "
++                                 "try DIRECTSOUND or WINMM. It takes effect when the game restarts."),
+                      "and in English");
++            t.IsTrue(contiene(s.c_str(), "A.fila(lista, \"registro\", T(\"REGISTRO (F1-05.LOG)\", \"LOG FILE (F1-05.LOG)\"),\n"
++                                 "    alReiniciar({{T(\"NO\", \"OFF\"), 0}, {T(\"S\\195\\141\", \"ON\"), 1}}, \"registro\"),"),
++                     "LOG FILE: F1 05's log name, OFF/ON");
++            t.IsTrue(contiene(s.c_str(), "Lo que pasa en el juego, en F1-05.log (carpeta logs), para informar de un fallo. Se aplica "
++                                 "al reiniciar el juego."),
++                     "its help (Spanish)");
++            t.IsTrue(contiene(s.c_str(), "What happens in the game, in F1-05.log (logs folder), to report a problem. It takes effect "
++                                 "when the game restarts."),
++                     "and in English");
++            t.IsTrue(contiene(s.c_str(), "local enUso = G(\"ps2x:\" .. clave .. \"_en_uso\")\n"
++                                 "    for k = 1, table.getn(valores) do\n"
++                                 "      if valores[k][2] ~= enUso then valores[k][1] = valores[k][1] .. reiniciar end"),
++                     "(ON RESTART) on the values that are not the one in use");
++            t.IsTrue(contiene(s.c_str(), "local reiniciar = T(\" (AL REINICIAR)\", \" (ON RESTART)\")"), "in both languages");
++            t.IsFalse(contiene(s.c_str(), "A.pausa"), "the same rows in the pause");
++            const std::string lista = f1::opciones_juego::kPaginaOpcionesPc;
++            const size_t entrada = lista.find("A.entrada(lista, 7, T(\"SONIDO PC\", \"PC SOUND\"),");
++            t.IsTrue(entrada != std::string::npos, "the list opens it");
++            t.IsTrue(lista.find("A.entrada(lista, 6, ") < entrada && lista.find("A.entrada(", entrada + 1) == std::string::npos,
++                     "the last entry, after PC CONTROLS");
++            t.IsTrue(contiene(lista.c_str(), "Sonido del PC: latencia, est\\195\\169reo o mono, sistema de audio y registro (estos dos, al reiniciar)."),
++                     "its help (Spanish, F1 06's)");
++            t.IsTrue(contiene(lista.c_str(), "PC sound: latency, stereo or mono, audio system and log file (these two, on restart)."),
++                     "and in English");
++            t.IsFalse(contiene(lista.c_str(), "A.pausa"), "main menu and pause share the list");
++        });
++
++        // portes-f106 T4: PC SOUND's DEFAULT VALUES (ps2x:por_defecto with clavesPagina(7)) resets its four options and
++        // nothing else; PC SETTINGS' leaves the audio ones alone now.
++        tc.Run("PC SOUND and PC SETTINGS: DEFAULT VALUES resets only the page's own options", [](TestCase &t)
++        {
++            const auto ninguna = [](const char *) -> const char * { return nullptr; };
++            const std::string archivo = "latencia_audio = alta\naudio_mono = 1\naudio_backend = winmm\nregistro = 0\n"
++                                        "volumen = 40\nvibracion = 30\nfov = 20\nfiltro = crt\n";
++            ps2x::OptionsMenuModel sonido = ps2x::makeOptionsMenuModel(archivo, false, {}, ninguna);
++            ps2x::resetMenuOptionsToDefaults(sonido, f1::opciones_juego::clavesPagina(7));
++            const std::map<std::string, std::string> trasSonido = {
++                {"latencia_audio", "auto"}, {"audio_mono", "0"}, {"audio_backend", "auto"}, {"registro", "1"},
++                {"volumen", "40"},          {"vibracion", "30"}, {"fov", "20"},            {"filtro", "crt"}};
++            for (const auto &[clave, valor] : trasSonido)
++                t.Equals(sonido.current.at(clave), valor, clave + " after PC SOUND > DEFAULT VALUES");
++            ps2x::OptionsMenuModel ajustes = ps2x::makeOptionsMenuModel(archivo, false, {}, ninguna);
++            ps2x::resetMenuOptionsToDefaults(ajustes, f1::opciones_juego::clavesPagina(2));
++            const std::map<std::string, std::string> trasAjustes = {
++                {"latencia_audio", "alta"}, {"audio_mono", "1"},  {"audio_backend", "winmm"}, {"registro", "0"},
++                {"volumen", "100"},         {"vibracion", "100"}, {"fov", "0"},              {"filtro", "crt"}};
++            for (const auto &[clave, valor] : trasAjustes)
++                t.Equals(ajustes.current.at(clave), valor, clave + " after PC SETTINGS > DEFAULT VALUES");
+         });
+ 
+         tc.Run("PC pages: DEFAULT VALUES on each value page, sliders for volume and vibration, list entries open 1, 3, 2",
+                [](TestCase &t)
+         {
+             for (const char *pagina : {f1::opciones_juego::kPaginaGraficosPc, f1::opciones_juego::kPaginaAjustesPc,
+-                                       f1::opciones_juego::kPaginaPantallaPc})
++                                       f1::opciones_juego::kPaginaPantallaPc, f1::opciones_juego::kPaginaSonidoPc})
+                 t.IsTrue(contiene(pagina, "A.defecto(lista, "), "DEFAULT VALUES row");
+             t.IsTrue(contiene(f1::opciones_juego::kExtensionPantalla, "G(\"ps2x:por_defecto\")\n        S.rehacer = true"),
+                      "DEFAULT VALUES resets the page's options and rebuilds it");
+@@ -415,7 +513,8 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaGraficosPc, "{{\"OFF\", 0}, {\"ON\", 1}}"), "the game's ON/OFF keys");
+             for (const char *pagina : {f1::opciones_juego::kPaginaOpcionesPc, f1::opciones_juego::kPaginaGraficosPc,
+                                        f1::opciones_juego::kPaginaAjustesPc, f1::opciones_juego::kPaginaPantallaPc,
+-                                       f1::opciones_juego::kPaginaControlesPc, f1::opciones_juego::kExtensionPantalla})
++                                       f1::opciones_juego::kPaginaControlesPc, f1::opciones_juego::kPaginaSonidoPc,
++                                       f1::opciones_juego::kExtensionPantalla})
+             {
+                 bool ascii = true;
+                 for (const char *c = pagina; *c != '\0'; ++c)
+@@ -527,7 +626,8 @@ void register_ps2_f1_opciones_juego_tests()
+                      "a page that did not load (no rows): the stock screen, not an empty menu");
+             for (const char *texto : {f1::opciones_juego::kExtensionPantalla, f1::opciones_juego::kPaginaOpcionesPc,
+                                       f1::opciones_juego::kPaginaGraficosPc, f1::opciones_juego::kPaginaAjustesPc,
+-                                      f1::opciones_juego::kPaginaPantallaPc, f1::opciones_juego::kPaginaControlesPc})
++                                      f1::opciones_juego::kPaginaPantallaPc, f1::opciones_juego::kPaginaControlesPc,
++                                      f1::opciones_juego::kPaginaSonidoPc})
+             {
+                 std::string resto = texto;
+                 for (const char *permitido : {"game.language", "game.spanish", "game.pausepad", "game and "})
+diff --git a/ps2xTest/src/ps2_options_menu_tests.cpp b/ps2xTest/src/ps2_options_menu_tests.cpp
+index a673127..d4a7fde 100644
+--- a/ps2xTest/src/ps2_options_menu_tests.cpp
++++ b/ps2xTest/src/ps2_options_menu_tests.cpp
+@@ -2828,9 +2828,39 @@ void register_ps2_options_menu_tests()
+                 "audio_backend = wasapi\n", false, ps2x::optionsForcedByEnvironment(environmentOf(environment)),
+                 environmentOf(environment));
+             t.Equals(forced.current.at("audio_backend"), std::string("winmm"), "the variable wins over the file");
++            // F1 05's OPTIONS > PC SOUND lists it with its own keys (f1_opciones_juego.h: clavesPagina(7), portes-f106
++            // T4); the runtime's page lists (F1 06's) still leave it out.
+             for (int page = 1; page <= 6; ++page)
+                 for (const std::string &key : ps2x::gameOptionsPageKeys(page))
+-                    t.IsTrue(key != "audio_backend", "audio_backend is only in settings.ini (applies when the game starts)");
++                    t.IsTrue(key != "audio_backend", "audio_backend is on none of the runtime's pages");
++        });
++
++        // portes-f106 T4 (F1 06's patch 0261): audio_backend and registro are read once when the game starts
++        // (applyOptionsFile sets their variables first): the value in use is what the variable says now (else the
++        // default), as the game's row number, so PC SOUND marks the other values "(ON RESTART)" (like gs_en_uso).
++        tc.Run("optionNumberInUse: the row number of an option as its variable started it", [](TestCase &t)
++        {
++            const auto inUse = [](const std::string &key, const Environment &environment, float &number)
++            { return ps2x::optionNumberInUse(key, false, environmentOf(environment), number); };
++            float number = -99.0f;
++            t.IsTrue(inUse("audio_backend", {}, number), "audio_backend without its variable");
++            t.Equals(number, 0.0f, "auto (the first value)");
++            t.IsTrue(inUse("audio_backend", {{"PS2X_AUDIO_BACKEND", "directsound"}}, number), "directsound");
++            t.Equals(number, 2.0f, "the third value (auto, wasapi, directsound)");
++            t.IsTrue(inUse("audio_backend", {{"PS2X_AUDIO_BACKEND", "WinMM"}}, number), "case-insensitive");
++            t.Equals(number, 3.0f, "winmm, the fourth");
++            t.IsTrue(inUse("audio_backend", {{"PS2X_AUDIO_BACKEND", "pulseaudio"}}, number), "a bad value");
++            t.Equals(number, 0.0f, "is auto, as the runtime takes it (backendOrder)");
++            t.IsTrue(inUse("registro", {}, number), "registro without PS2X_LOG");
++            t.Equals(number, 1.0f, "1 by default");
++            t.IsTrue(inUse("registro", {{"PS2X_LOG", "0"}}, number), "PS2X_LOG=0");
++            t.Equals(number, 0.0f, "0");
++            t.IsTrue(inUse("latencia_audio", {{"PS2X_LATENCIA_AUDIO", "alta"}}, number), "any named option");
++            t.Equals(number, 2.0f, "alta, the third");
++            number = -99.0f;
++            t.IsFalse(inUse("no_existe", {}, number), "an unknown key");
++            t.IsFalse(inUse("tamano_ventana", {}, number), "an option that is not a number");
++            t.Equals(number, -99.0f, "leaves the number as it was");
+         });
+ 
+         // S1: WASAPI, DirectSound, WinMM; a forced one first, the others after it.

@@ -1,0 +1,35 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+index 9571286..2a56864 100644
+--- a/ps2xIOP/src/emulator/core/iop_spu2.cpp
++++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+@@ -25,6 +25,8 @@
+ 
+ // A/B switch of the runtime (runtime/ps2_ab.h). Mode 105: every voice is unheard (see runVoice).
+ extern std::atomic<int> g_ps2AbMode;
++// Player-log clock of the runtime (ps2_registro.h): "t=" on the [spu2] lines ties sound to the game log.
++double ps2LogSeconds();
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -858,7 +860,7 @@ namespace ps2x::iop::detail
+             });
+             g_output.write.store(at, std::memory_order_release);
+             if (resampler.overflows() != overflowsBefore && (overflowsBefore < 10u || overflowsBefore % 100u == 0u))
+-                std::fprintf(stderr, "[spu2] desborde %llu del anillo (%.0fms): fundido y salto hasta %.0fms\n",
++                std::fprintf(stderr, "[spu2] t=%.1f desborde %llu del anillo (%.0fms): fundido y salto hasta %.0fms\n", ps2LogSeconds(),
+                              static_cast<unsigned long long>(overflowsBefore + 1u), static_cast<double>(fill) / 48.0,
+                              resampler.target() / 48.0);
+         }
+@@ -979,10 +981,10 @@ namespace ps2x::iop::detail
+             const uint32_t requestMin = g_output.requestMin.exchange(UINT32_MAX);
+             const uint32_t requestMax = g_output.requestMax.exchange(0u);
+             std::fprintf(stderr,
+-                         "[spu2] muestras/s=%.0f kon/s=%.1f vocesOidas=%.1f irqVoz=%llu retraso=%.1fms anillo=%.0fms "
++                         "[spu2] t=%.1f muestras/s=%.0f kon/s=%.1f vocesOidas=%.1f irqVoz=%llu retraso=%.1fms anillo=%.0fms "
+                          "vaciados=%llu (marcos %llu) descartes=%llu (desbordes %llu) ratio=%+.0fppm (media %+.0f) "
+                          "pedido=%u-%u objetivo=%.0fms\n",
+-                         static_cast<double>(sample - reportSample) / seconds, static_cast<double>(keyOns) / seconds,
++                         ps2LogSeconds(), static_cast<double>(sample - reportSample) / seconds, static_cast<double>(keyOns) / seconds,
+                          static_cast<double>(audibleVoiceSamples) / std::max<double>(1.0, static_cast<double>(sample - reportSample)),
+                          static_cast<unsigned long long>(fetchIrqs),
+                          static_cast<double>(target - sample) / 48.0, static_cast<double>(fill) / 48.0,

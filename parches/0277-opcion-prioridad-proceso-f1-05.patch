@@ -1,0 +1,665 @@
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 073ba0e..a234116 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -497,6 +497,7 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_vfs.cpp
+     src/lib/ps2_runtime.cpp
+     src/lib/ps2_options.cpp
++    src/lib/ps2_prioridad.cpp
+     src/lib/ps2_display.cpp
+     src/lib/ps2_host_overlay.cpp
+     src/lib/ps2_game_font.cpp
+diff --git a/ps2xRuntime/include/ps2_prioridad.h b/ps2xRuntime/include/ps2_prioridad.h
+new file mode 100644
+index 0000000..47574fc
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_prioridad.h
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++// F1 05 prioridad T2 (odd/tasks/prioridad.md S1, L3): the prioridad option of settings.ini (PC SETTINGS > PROCESS
++// PRIORITY; PS2X_PRIORIDAD) is the Windows priority class of the game's process, as Task Manager's "Set priority":
++// normal (NORMAL_PRIORITY_CLASS, the default), por_encima (ABOVE_NORMAL_PRIORITY_CLASS) or alta
++// (HIGH_PRIORITY_CLASS). SetPriorityClass on the whole process, no thread is touched. At start (main.cpp,
++// aplicarArranque) only por_encima and alta are set: normal, the default, leaves the class the process was given
++// (start /high, Process Lasso...), as before the option existed. The options menu (ps2_options_menu.cpp applyLive)
++// applies all three each time the option changes (the game's row, F2, a script). Elsewhere than Windows applying does
++// nothing.
++namespace ps2x::prioridad
++{
++    enum class Clase
++    {
++        Normal,
++        PorEncima,
++        Alta,
++    };
++
++    // The settings.ini value (normal, por_encima, alta; exactly, as parseOptions leaves it) -> its class. False, and
++    // clase unchanged, for anything else.
++    bool leer(std::string_view valor, Clase &clase);
++    // The settings.ini value of a class.
++    const char *valor(Clase clase);
++    // The class's winbase.h value: NORMAL_PRIORITY_CLASS 0x20, ABOVE_NORMAL_PRIORITY_CLASS 0x8000, HIGH_PRIORITY_CLASS
++    // 0x80 (ps2_prioridad.cpp checks them against windows.h).
++    uint32_t claseWindows(Clase clase);
++    // A GetPriorityClass result by name (NORMAL, ABOVE_NORMAL, HIGH, BELOW_NORMAL, IDLE, REALTIME), else in hex (0x0:
++    // GetPriorityClass failed).
++    std::string nombreClaseWindows(uint32_t clase);
++    // The log line of one apply: "[prioridad] clase: <value> (pedida) -> <GetPriorityClass after> ok", or "(distinta)"
++    // when the process has another class, or "(SetPriorityClass fallo, error <n>)".
++    std::string lineaRegistro(Clase pedida, bool aplicada, unsigned long error, uint32_t obtenida);
++
++    // Whether the start sets the class: false for normal (the inherited class stays), true for por_encima and alta.
++    bool aplicarAlArrancar(Clase clase);
++    // The start's line for normal: "[prioridad] arranque: normal, se deja la clase del proceso (<GetPriorityClass>)".
++    std::string lineaArranqueSinCambio(uint32_t actual);
++
++    // Sets the process's class for valor (a bad value: normal, with a line saying so) and writes the log line to
++    // stdout. Windows only; elsewhere nothing and no line. For the live changes.
++    void aplicar(std::string_view valor);
++    // The start: as aplicar for por_encima and alta; for normal (or a bad value) it leaves the class and writes
++    // lineaArranqueSinCambio. Its first line starts on a new line of the log.
++    void aplicarArranque(std::string_view valor);
++}
+diff --git a/ps2xRuntime/src/lib/ps2_options.cpp b/ps2xRuntime/src/lib/ps2_options.cpp
+index dc0e8e1..0af216e 100644
+--- a/ps2xRuntime/src/lib/ps2_options.cpp
++++ b/ps2xRuntime/src/lib/ps2_options.cpp
+@@ -331,6 +331,16 @@ namespace ps2x
+              "Procesador multinucleo: 1 = en carrera, el trabajo de la VU1 y del dibujo va en otro hilo, a la vez que\n"
+              "el resto del juego (mas imagenes por segundo en procesadores lentos o con pocos nucleos); 0 = todo en un\n"
+              "hilo, como antes. Pasar a 0 se aplica al momento; pasar de 0 a 1, al reiniciar el juego."},
++            // F1 05 prioridad T2 (odd/tasks/prioridad.md S1, L3): also the last row of AJUSTES PC. The Windows priority
++            // class of the whole process (SetPriorityClass, ps2_prioridad.h): main.cpp sets por_encima and alta at
++            // start (normal leaves the inherited class) and applyLive (ps2_options_menu.cpp) any of the three each
++            // time it changes. normal by default, also in development.
++            {"prioridad", "PS2X_PRIORIDAD", "normal",
++             {{"normal", "normal"}, {"por_encima", "por_encima"}, {"alta", "alta"}}, 0, 0,
++             "Prioridad del juego en Windows, como en el Administrador de tareas: normal, por_encima (media-alta)\n"
++             "o alta. Con mas prioridad el juego recibe antes tiempo de CPU cuando otros programas la\n"
++             "piden; alta puede quitar CPU al resto de programas. Se aplica al momento. Al arrancar, normal deja la\n"
++             "prioridad con la que se abrio el juego (por ejemplo con start /high)."},
+             // Fase 5 (T16): also the OPPONENT AI row of the game's DIFFICULTY menu; the race reads it when it sets up
+             // the AI drivers and cars (src/f1_overrides.cpp, ps2_ai_difficulty.h).
+             {"dificultad_ia", "PS2X_DIFICULTAD_IA", "0", {}, 0, 100,
+@@ -785,7 +795,7 @@ namespace ps2x
+             {"filtro", "supersampling", "alta_resolucion", "vsync", "mostrar_fps", "pantalla", "volumen", "detalle_coches",
+              "distancia_circuito", "multinucleo"},
+             {"saltar_intro", "latencia_audio", "audio_mono", "vibracion", "daltonismo", "tecla_foto", "hud", "tecla_hud",
+-             "cargas_rapidas", "fov", "tecla_modo_foto"},
++             "cargas_rapidas", "fov", "tecla_modo_foto", "prioridad"},
+             {"aspecto", "tamano_ventana", "gs"},
+             {"red_puerto", "red_calidad", "red_publicas"},
+             {}, // 5: the PC OPTIONS list
+diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+index 922beb7..d533604 100644
+--- a/ps2xRuntime/src/lib/ps2_options_menu.cpp
++++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+@@ -13,6 +13,7 @@
+ #include "ps2x/iop/iop_spu2_audio.h"
+ #include "runtime/gs/gs_gpu_bridge.h"
+ #include "runtime/ps2_intc_queue.h" // ps2Vif1AsyncWorkerCreated (F1 05 multinucleo T5)
++#include "ps2_prioridad.h"           // F1 05 prioridad T2
+ 
+ #include "imgui.h"
+ #include "rlImGui.h"
+@@ -161,6 +162,11 @@ namespace
+                 {"30", "+30 %"}},
+                "Las cámaras de la carrera (cabina, morro, persecución...) más abiertas: se ve más a los lados. El HUD y "
+                "los menús no cambian."},
++              // F1 05 prioridad T2: live (applyLive), as Task Manager's "Set priority".
++              {"prioridad", "Prioridad del proceso",
++               {{"normal", "Normal"}, {"por_encima", "Media-alta"}, {"alta", "Alta"}},
++               "La prioridad de Windows del juego, como en el Administrador de tareas. Alta puede quitar tiempo de "
++               "CPU a otros programas."},
+               // Fase 5 (T13).
+               {"tecla_modo_foto", "Tecla del modo foto", {{"f8", "F8"}, {"f5", "F5"}, {"p", "P"}, {"no", "Ninguna"}},
+                "En carrera: congela el juego, quita el HUD y deja mover la cámara (W S A D, R F, flechas, Q E, Z X o "
+@@ -508,6 +514,9 @@ namespace
+             ps2x::setPhotoKeyOption(valueOf(model.current, "tecla_foto"));
+         if (changed("tecla_modo_foto"))
+             ps2x::setPhotoModeKeyOption(valueOf(model.current, "tecla_modo_foto"));
++        // F1 05 prioridad T2: the process's priority class, with its log line (main.cpp applied it at start).
++        if (changed("prioridad"))
++            ps2x::prioridad::aplicar(valueOf(model.current, "prioridad"));
+         for (const auto &[key, value] : model.current)
+             if (key != "gs") // gs stays as the game started
+                 applied[key] = value;
+diff --git a/ps2xRuntime/src/lib/ps2_prioridad.cpp b/ps2xRuntime/src/lib/ps2_prioridad.cpp
+new file mode 100644
+index 0000000..1c9e539
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_prioridad.cpp
+@@ -0,0 +1,170 @@
++#include "ps2_prioridad.h"
++
++#include <cctype>
++#include <cstdio>
++#include <iostream>
++
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#endif
++
++// F1 05 prioridad T2: see ps2_prioridad.h.
++namespace ps2x::prioridad
++{
++    namespace
++    {
++        constexpr uint32_t kNormal = 0x20u;
++        constexpr uint32_t kPorEncima = 0x8000u;
++        constexpr uint32_t kAlta = 0x80u;
++#if defined(_WIN32)
++        static_assert(kNormal == NORMAL_PRIORITY_CLASS && kPorEncima == ABOVE_NORMAL_PRIORITY_CLASS &&
++                          kAlta == HIGH_PRIORITY_CLASS,
++                      "the winbase.h priority classes");
++#endif
++    }
++
++    bool leer(std::string_view texto, Clase &clase)
++    {
++        if (texto == "normal")
++            clase = Clase::Normal;
++        else if (texto == "por_encima")
++            clase = Clase::PorEncima;
++        else if (texto == "alta")
++            clase = Clase::Alta;
++        else
++            return false;
++        return true;
++    }
++
++    const char *valor(Clase clase)
++    {
++        switch (clase)
++        {
++        case Clase::PorEncima:
++            return "por_encima";
++        case Clase::Alta:
++            return "alta";
++        case Clase::Normal:
++        default:
++            return "normal";
++        }
++    }
++
++    uint32_t claseWindows(Clase clase)
++    {
++        switch (clase)
++        {
++        case Clase::PorEncima:
++            return kPorEncima;
++        case Clase::Alta:
++            return kAlta;
++        case Clase::Normal:
++        default:
++            return kNormal;
++        }
++    }
++
++    std::string nombreClaseWindows(uint32_t clase)
++    {
++        switch (clase)
++        {
++        case 0x20u:
++            return "NORMAL";
++        case 0x8000u:
++            return "ABOVE_NORMAL";
++        case 0x80u:
++            return "HIGH";
++        case 0x4000u:
++            return "BELOW_NORMAL";
++        case 0x40u:
++            return "IDLE";
++        case 0x100u:
++            return "REALTIME";
++        default:
++        {
++            char texto[16];
++            std::snprintf(texto, sizeof(texto), "0x%X", static_cast<unsigned>(clase));
++            return texto;
++        }
++        }
++    }
++
++    std::string lineaRegistro(Clase pedida, bool aplicada, unsigned long error, uint32_t obtenida)
++    {
++        std::string linea = std::string("[prioridad] clase: ") + valor(pedida) + " (pedida) -> " +
++                            nombreClaseWindows(obtenida);
++        if (!aplicada)
++            linea += " (SetPriorityClass fallo, error " + std::to_string(error) + ")";
++        else if (obtenida != claseWindows(pedida))
++            linea += " (distinta)";
++        else
++            linea += " ok";
++        return linea;
++    }
++
++    bool aplicarAlArrancar(Clase clase)
++    {
++        return clase != Clase::Normal;
++    }
++
++    std::string lineaArranqueSinCambio(uint32_t actual)
++    {
++        return "[prioridad] arranque: normal, se deja la clase del proceso (" + nombreClaseWindows(actual) + ")";
++    }
++
++#if defined(_WIN32)
++    namespace
++    {
++        // valor's class (a bad one: normal, with a line saying so). PS2X_PRIORIDAD set by hand may come in capitals
++        // (the options take any case, optionValueFromEnvironment).
++        Clase claseDe(std::string_view texto)
++        {
++            std::string minusculas(texto);
++            for (char &c : minusculas)
++                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++            Clase clase = Clase::Normal;
++            if (!leer(minusculas, clase))
++                std::cout << "[prioridad] valor '" << texto
++                          << "' no valido (normal, por_encima o alta); se usa normal" << std::endl;
++            return clase;
++        }
++
++        void ponerClase(Clase clase)
++        {
++            const HANDLE proceso = GetCurrentProcess();
++            const bool aplicada = SetPriorityClass(proceso, claseWindows(clase)) != 0;
++            const unsigned long error = aplicada ? 0ul : static_cast<unsigned long>(GetLastError());
++            std::cout << lineaRegistro(clase, aplicada, error, static_cast<uint32_t>(GetPriorityClass(proceso)))
++                      << std::endl;
++        }
++    }
++#endif
++
++    void aplicarArranque(std::string_view texto)
++    {
++#if defined(_WIN32)
++        // The line before (the ELF loader's) may not end the line.
++        std::cout << '\n';
++        const Clase clase = claseDe(texto);
++        if (aplicarAlArrancar(clase))
++            ponerClase(clase);
++        else
++            std::cout << lineaArranqueSinCambio(static_cast<uint32_t>(GetPriorityClass(GetCurrentProcess())))
++                      << std::endl;
++#else
++        (void)texto;
++#endif
++    }
++
++    void aplicar(std::string_view texto)
++    {
++#if defined(_WIN32)
++        ponerClase(claseDe(texto));
++#else
++        (void)texto;
++#endif
++    }
++}
+diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
+index c0c8f40..7efd885 100644
+--- a/ps2xRuntime/src/main.cpp
++++ b/ps2xRuntime/src/main.cpp
+@@ -12,6 +12,7 @@
+ #include "ps2_cabecera.h"
+ #include "ps2_registro.h"
+ #include "ps2_fallo.h"
++#include "ps2_prioridad.h"
+ #include "runtime/gs/gs_gpu_bridge.h" // ps2GsGpuSavePipelineCacheAtExit (fase 5 T8)
+ #include "runtime/ps2_ab.h" // g_ps2DisplayFlips: latido "pantalla" del vigilante (fallos-con-log L14)
+ #include "ps2x/iop/ps2_iso_image.h"
+@@ -793,6 +794,15 @@ int main(int argc, char *argv[])
+                           << " (el juego sigue sin red)" << std::endl;
+         }
+ 
++        // F1 05 prioridad T2 (ps2_prioridad.h): the process's Windows priority class, from the prioridad option of
++        // settings.ini (applyOptionsFile set PS2X_PRIORIDAD) or the variable set before, which wins; normal without
++        // either. At start normal leaves the class the process was given (start /high, Process Lasso...); por_encima
++        // and alta set theirs. The options menu applies any of the three when it changes.
++        {
++            const char *prioridad = std::getenv("PS2X_PRIORIDAD");
++            ps2x::prioridad::aplicarArranque(prioridad != nullptr ? prioridad : "normal");
++        }
++
+         // Vigilante T2 (ps2_vigilante.h): when the EE's VBlanks or the window's loop stop for vigilante seconds, the
+         // log gets the stack of every thread. The guest (above) runs no game and has none.
+         const int vigilante = ps2x::vigilante::leerUmbral(std::getenv("PS2X_VIGILANTE"));
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index ef41efb..9e53a8d 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -178,9 +178,9 @@ void register_ps2_f1_opciones_juego_tests()
+                            "multinucleo"},
+                      "1 PC GRAPHICS (T9: the FPS counter between V-Sync and the screen mode, as in F1 06; multinucleo "
+                      "T5: MULTI-CORE PROCESSING last)");
+-            t.IsTrue(f1::opciones_juego::clavesPagina(2) == V{"volumen", "vibracion", "fov"},
++            t.IsTrue(f1::opciones_juego::clavesPagina(2) == V{"volumen", "vibracion", "fov", "prioridad"},
+                      "2 PC SETTINGS (T10: the field of view after the vibration; portes-f106 T4: the audio latency and "
+-                     "output moved to PC SOUND)");
++                     "output moved to PC SOUND; prioridad T2: PROCESS PRIORITY last)");
+             t.IsTrue(f1::opciones_juego::clavesPagina(3) == V{"aspecto", "tamano_ventana", "gs"}, "3 PC DISPLAY");
+             t.IsTrue(f1::opciones_juego::clavesPagina(0).empty(), "0: the game's rows");
+             t.IsTrue(f1::opciones_juego::clavesPagina(5).empty(), "5: the list");
+@@ -327,15 +327,43 @@ void register_ps2_f1_opciones_juego_tests()
+             for (const char *ayudante : {"A.fila(", "A.deslizador(", "A.defecto("})
+                 for (size_t at = a.find(ayudante); at != std::string::npos; at = a.find(ayudante, at + 1))
+                     ++filas;
+-            t.Equals(filas, size_t(4u), "3 rows and DEFAULT VALUES (portes-f106 T4: the latency and the output on PC SOUND)");
++            t.Equals(filas, size_t(5u), "4 rows and DEFAULT VALUES (portes-f106 T4: the latency and the output on PC SOUND; "
++                                        "prioridad T2: PROCESS PRIORITY)");
+             t.IsFalse(contiene(f1::opciones_juego::kPaginaAjustesPc, "latencia_audio") ||
+                           contiene(f1::opciones_juego::kPaginaAjustesPc, "audio_mono"),
+                       "no audio rows left on PC SETTINGS");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc,
+-                              "Volumen, vibraci\\195\\179n y campo de visi\\195\\179n."),
+-                     "the list's help for PC SETTINGS names it (Spanish)");
+-            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "Volume, vibration and field of view."),
++                              "Volumen, vibraci\\195\\179n, campo de visi\\195\\179n y prioridad del proceso."),
++                     "the list's help for PC SETTINGS names it (Spanish; prioridad T2: and the process priority)");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc,
++                              "Volume, vibration, field of view and process priority."),
++                     "and in English");
++        });
++
++        // prioridad T2 (odd/tasks/prioridad.md S1, S3, L3): PROCESS PRIORITY (prioridad, PS2X_PRIORIDAD), the last row of
++        // PC SETTINGS: NORMAL, ABOVE NORMAL, HIGH (the runtime's normal, por_encima, alta: 0, 1, 2), live, no "(ON
++        // RESTART)". Task Manager's names; the help warns that HIGH can take CPU from other programs.
++        tc.Run("PC SETTINGS: the PROCESS PRIORITY row (normal, above normal, high) after the field of view, before DEFAULT VALUES",
++               [](TestCase &t)
++        {
++            const std::string a = f1::opciones_juego::kPaginaAjustesPc;
++            const size_t fov = a.find("A.fila(lista, \"fov\""), prioridad = a.find("A.fila(lista, \"prioridad\""),
++                         defecto = a.find("A.defecto(lista, ");
++            t.IsTrue(fov != std::string::npos && prioridad != std::string::npos && defecto != std::string::npos,
++                     "the three rows");
++            t.IsTrue(fov < prioridad && prioridad < defecto, "field of view, process priority, DEFAULT VALUES");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaAjustesPc,
++                              "A.fila(lista, \"prioridad\", T(\"PRIORIDAD DEL PROCESO\", \"PROCESS PRIORITY\"),\n"
++                              "    {{\"NORMAL\", 0}, {T(\"MEDIA-ALTA\", \"ABOVE NORMAL\"), 1}, "
++                              "{T(\"ALTA\", \"HIGH\"), 2}},"),
++                     "its label and values (Task Manager's), Spanish and English");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaAjustesPc,
++                              "Alta puede quitar tiempo de CPU a otros programas."),
++                     "its help warns about HIGH (Spanish)");
++            t.IsTrue(contiene(f1::opciones_juego::kPaginaAjustesPc, "High can take CPU time from other programs."),
+                      "and in English");
++            t.IsFalse(contiene(f1::opciones_juego::kPaginaAjustesPc, "REINICIAR"),
++                      "live: no (ON RESTART) on the page");
+         });
+ 
+         // portes-f106 T4 (F1 06's opciones-nativas S3, its patch 0261): PC SOUND, page 7. The audio latency and the
+@@ -405,19 +433,21 @@ void register_ps2_f1_opciones_juego_tests()
+         {
+             const auto ninguna = [](const char *) -> const char * { return nullptr; };
+             const std::string archivo = "latencia_audio = alta\naudio_mono = 1\naudio_backend = winmm\nregistro = 0\n"
+-                                        "volumen = 40\nvibracion = 30\nfov = 20\nfiltro = crt\n";
++                                        "volumen = 40\nvibracion = 30\nfov = 20\nfiltro = crt\nprioridad = alta\n";
+             ps2x::OptionsMenuModel sonido = ps2x::makeOptionsMenuModel(archivo, false, {}, ninguna);
+             ps2x::resetMenuOptionsToDefaults(sonido, f1::opciones_juego::clavesPagina(7));
+             const std::map<std::string, std::string> trasSonido = {
+                 {"latencia_audio", "auto"}, {"audio_mono", "0"}, {"audio_backend", "auto"}, {"registro", "1"},
+-                {"volumen", "40"},          {"vibracion", "30"}, {"fov", "20"},            {"filtro", "crt"}};
++                {"volumen", "40"},          {"vibracion", "30"}, {"fov", "20"},            {"filtro", "crt"},
++                {"prioridad", "alta"}};
+             for (const auto &[clave, valor] : trasSonido)
+                 t.Equals(sonido.current.at(clave), valor, clave + " after PC SOUND > DEFAULT VALUES");
+             ps2x::OptionsMenuModel ajustes = ps2x::makeOptionsMenuModel(archivo, false, {}, ninguna);
+             ps2x::resetMenuOptionsToDefaults(ajustes, f1::opciones_juego::clavesPagina(2));
+             const std::map<std::string, std::string> trasAjustes = {
+                 {"latencia_audio", "alta"}, {"audio_mono", "1"},  {"audio_backend", "winmm"}, {"registro", "0"},
+-                {"volumen", "100"},         {"vibracion", "100"}, {"fov", "0"},              {"filtro", "crt"}};
++                {"volumen", "100"},         {"vibracion", "100"}, {"fov", "0"},              {"filtro", "crt"},
++                {"prioridad", "normal"}};
+             for (const auto &[clave, valor] : trasAjustes)
+                 t.Equals(ajustes.current.at(clave), valor, clave + " after PC SETTINGS > DEFAULT VALUES");
+         });
+diff --git a/ps2xTest/src/ps2_options_menu_tests.cpp b/ps2xTest/src/ps2_options_menu_tests.cpp
+index 0900550..87a7669 100644
+--- a/ps2xTest/src/ps2_options_menu_tests.cpp
++++ b/ps2xTest/src/ps2_options_menu_tests.cpp
+@@ -9,6 +9,7 @@
+ #include "ps2_photo.h"
+ #include "ps2_photo_mode.h"
+ #include "ps2_options_menu.h"
++#include "ps2_prioridad.h"
+ #include "ps2_race_laps.h"
+ #include "ps2_replay_scrub.h"
+ #include "ps2_user_paths.h"
+@@ -111,7 +112,8 @@ namespace
+                                              "latencia_audio", "audio_mono",     "vibracion",      "fov",
+                                              "zona_muerta",   "boton_acelerar",  "boton_frenar",   "boton_subir_marcha",
+                                              "boton_bajar_marcha", "boton_mirar_atras", "boton_camara",
+-                                             "multinucleo"}; // F1 05 multinucleo T5
++                                             "multinucleo", // F1 05 multinucleo T5
++                                             "prioridad"};  // F1 05 prioridad T2
+ 
+     // F1 05 controles-pc T2: the game's own DualShock 2 layout A (CONTROLLER SETTINGS, ControllerDualShock2.lua).
+     const std::vector<std::pair<const char *, const char *>> kF105DrivingDefaults = {
+@@ -215,8 +217,10 @@ void register_ps2_options_menu_tests()
+             t.IsTrue(ps2x::gameOptionsPageKeys(1) == Keys{"filtro", "supersampling", "alta_resolucion", "vsync",
+                                                            "mostrar_fps", "pantalla", "volumen", "multinucleo"},
+                      "PC GRAPHICS: the platform rows only (F1 05 multinucleo T5: and MULTI-CORE PROCESSING)");
+-            t.IsTrue(ps2x::gameOptionsPageKeys(2) == Keys{"latencia_audio", "audio_mono", "vibracion", "fov"},
+-                     "PC SETTINGS: the platform rows only (F1 05 T10: and the field of view)");
++            t.IsTrue(ps2x::gameOptionsPageKeys(2) ==
++                         Keys{"latencia_audio", "audio_mono", "vibracion", "fov", "prioridad"},
++                     "PC SETTINGS: the platform rows only (F1 05 T10: and the field of view; prioridad T2: and the "
++                     "process priority)");
+             t.IsTrue(ps2x::gameOptionsPageKeys(3) == Keys{"aspecto", "tamano_ventana", "gs"}, "PC DISPLAY as before");
+             t.IsTrue(ps2x::gameOptionsPageKeys(4).empty(), "PC NETPLAY: none");
+             t.IsTrue(ps2x::gameOptionsPageKeys(6) == Keys{"boton_acelerar", "boton_frenar", "boton_subir_marcha",
+@@ -451,8 +455,8 @@ void register_ps2_options_menu_tests()
+                      "PC GRAPHICS: its ten rows (F1 05 multinucleo T5: MULTI-CORE PROCESSING, the tenth)");
+             t.IsTrue(ps2x::gameOptionsPageKeys(2) == Keys{"saltar_intro", "latencia_audio", "audio_mono", "vibracion",
+                                                            "daltonismo", "tecla_foto", "hud", "tecla_hud",
+-                                                           "cargas_rapidas", "fov", "tecla_modo_foto"},
+-                     "PC SETTINGS: its eleven rows");
++                                                           "cargas_rapidas", "fov", "tecla_modo_foto", "prioridad"},
++                     "PC SETTINGS: its twelve rows (F1 05 prioridad T2: PROCESS PRIORITY, the twelfth)");
+             t.IsTrue(ps2x::gameOptionsPageKeys(3) == Keys{"aspecto", "tamano_ventana", "gs"}, "PC DISPLAY");
+             t.IsTrue(ps2x::gameOptionsPageKeys(4) == Keys{"red_puerto", "red_calidad", "red_publicas"}, "PC NETPLAY");
+             // Controles personalizados T1: PC CONTROLS, page 6 (5 is the PC OPTIONS list, without DEFAULT VALUES).
+@@ -923,6 +927,171 @@ void register_ps2_options_menu_tests()
+             t.Equals(model.current.at("multinucleo"), std::string("1"), "PC GRAPHICS > DEFAULT VALUES turns it on");
+         });
+ 
++        // F1 05 prioridad T2 (odd/tasks/prioridad.md S1, L3): the Windows priority class of the game's process, as
++        // Task Manager's "Set priority": normal (the default, also in development), por_encima (ABOVE_NORMAL) or alta
++        // (HIGH). A platform option, a row of PC SETTINGS, applied at start and live (ps2_prioridad.h). It stands for
++        // PS2X_PRIORIDAD, which wins and locks the row.
++        tc.Run("the prioridad option: normal by default, three values, a bad one warns and takes normal, PC SETTINGS row",
++               [](TestCase &t)
++        {
++            t.IsFalse(ps2x::pcExtraOption("prioridad"), "not one of F1 06's PC extras");
++            const ps2x::OptionSpec *spec = nullptr;
++            for (const ps2x::OptionSpec &each : ps2x::optionSpecs())
++                if (std::string_view(each.key) == "prioridad")
++                    spec = &each;
++            t.IsTrue(spec != nullptr, "an option of settings.ini");
++            if (spec == nullptr)
++                return;
++            t.Equals(std::string(spec->environment), std::string("PS2X_PRIORIDAD"), "its variable");
++            t.Equals(std::string(spec->defaultValue), std::string("normal"), "normal by default");
++            t.IsTrue(spec->developmentDefault == nullptr, "the same default in development");
++            t.Equals(spec->choices.size(), size_t{3u}, "three values");
++            t.IsTrue(spec->comment != nullptr && contains(spec->comment, "normal") && contains(spec->comment, "por_encima") &&
++                         contains(spec->comment, "alta"),
++                     "the comment names the three values");
++            const std::string comment = spec->comment != nullptr ? spec->comment : "";
++            t.IsTrue(std::all_of(comment.begin(), comment.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80u; }),
++                     "the comment is plain ASCII (no accents)");
++
++            t.Equals(ps2x::parseOptions("").values.at("prioridad"), std::string("normal"), "no key: normal");
++            t.Equals(fileValue("", "prioridad", true), std::string("normal"), "also in development");
++            const ps2x::OptionsFile older = ps2x::parseOptions("vsync = 1\nfov = 10\n", "settings.ini");
++            t.IsTrue(older.warnings.empty(), "a file of an older version gives no warning");
++            t.Equals(older.values.at("prioridad"), std::string("normal"), "and its players get normal");
++            t.IsTrue(contains(ps2x::defaultOptionsText(false), "\nprioridad = normal\n"), "the template has it");
++            t.IsTrue(contains(ps2x::defaultOptionsText(true), "\nprioridad = normal\n"), "also in development");
++
++            const auto variableOf = [](const ps2x::OptionsFile &file, const Environment &environment)
++            {
++                std::string variable = "<none>";
++                for (const ps2x::EnvironmentSetting &setting : ps2x::optionsEnvironment(file, environmentOf(environment)))
++                    if (setting.variable == "PS2X_PRIORIDAD")
++                        variable = setting.value;
++                return variable;
++            };
++            for (const char *value : {"normal", "por_encima", "alta"})
++            {
++                const ps2x::OptionsFile file =
++                    ps2x::parseOptions(std::string("prioridad = ") + value + "\n", "settings.ini");
++                t.IsTrue(file.warnings.empty(), std::string("a valid value gives no warning: ") + value);
++                t.Equals(file.values.at("prioridad"), std::string(value), std::string("read as ") + value);
++                t.Equals(variableOf(file, {}), std::string(value), std::string("PS2X_PRIORIDAD=") + value);
++            }
++            t.Equals(ps2x::parseOptions("prioridad = POR_ENCIMA\n").values.at("prioridad"), std::string("por_encima"),
++                     "case-insensitive, as every choice");
++            t.Equals(variableOf(ps2x::parseOptions(""), {}), std::string("normal"), "no key -> PS2X_PRIORIDAD=normal");
++            t.Equals(variableOf(ps2x::parseOptions("prioridad = alta\n"), {{"PS2X_PRIORIDAD", "normal"}}),
++                     std::string("<none>"), "a variable already set is left as it is");
++            for (const char *value : {"high", "realtime", "tiempo_real", "1", ""})
++            {
++                const ps2x::OptionsFile bad =
++                    ps2x::parseOptions(std::string("prioridad = ") + value + "\n", "settings.ini");
++                t.Equals(bad.warnings.size(), size_t{1u}, std::string("a bad value warns: '") + value + "'");
++                t.IsTrue(!bad.warnings.empty() && contains(bad.warnings[0], "para prioridad; se usa normal"),
++                         "saying it takes the default");
++                t.Equals(bad.values.at("prioridad"), std::string("normal"), "and takes normal");
++                t.Equals(variableOf(bad, {}), std::string("normal"), "so PS2X_PRIORIDAD=normal");
++            }
++
++            for (const char *value : {"normal", "alta"})
++            {
++                const Environment environment = {{"PS2X_PRIORIDAD", value}};
++                const bool high = std::string(value) == "alta";
++                ps2x::OptionsMenuModel forced = ps2x::makeOptionsMenuModel(
++                    high ? "prioridad = normal\n" : "prioridad = alta\n", false,
++                    ps2x::optionsForcedByEnvironment(environmentOf(environment)), environmentOf(environment));
++                t.Equals(forced.current.at("prioridad"), std::string(value),
++                         std::string("PS2X_PRIORIDAD=") + value + " wins over the file");
++                t.Equals(forced.forced.count("prioridad"), size_t{1u}, "locked by the variable");
++                t.IsFalse(ps2x::setMenuOptionNumber(forced, "prioridad", 1.0f), "the row cannot change it");
++                t.Equals(forced.current.at("prioridad"), std::string(value), "it keeps the variable's value");
++                t.Equals(fileValue(ps2x::rewriteOptionsText("", ps2x::menuValuesToSave(forced), false), "prioridad"),
++                         std::string(high ? "normal" : "alta"), "saving keeps the file's own value");
++            }
++
++            ps2x::OptionsMenuModel model = ps2x::makeOptionsMenuModel("vsync = 0\n", false, {}, environmentOf({}));
++            float number = -99.0f;
++            t.IsTrue(ps2x::menuOptionNumber(model, "prioridad", number), "a number for the game's row");
++            t.Equals(number, 0.0f, "normal is 0");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "prioridad", 1.0f), "1");
++            t.Equals(model.current.at("prioridad"), std::string("por_encima"), "is por_encima");
++            t.IsTrue(ps2x::setMenuOptionNumber(model, "prioridad", 2.0f), "2");
++            t.Equals(model.current.at("prioridad"), std::string("alta"), "is alta");
++            t.IsFalse(ps2x::setMenuOptionNumber(model, "prioridad", 3.0f), "no fourth value");
++            t.Equals(model.current.at("prioridad"), std::string("alta"), "stays alta");
++            const std::string saved = ps2x::rewriteOptionsText("vsync = 0\n", ps2x::menuValuesToSave(model), false);
++            t.Equals(fileValue(saved, "prioridad"), std::string("alta"), "X writes it");
++            t.Equals(fileValue(saved, "vsync"), std::string("0"), "the other options keep their values");
++            const std::vector<std::string> &settings = ps2x::gameOptionsPageKeys(2);
++            t.IsTrue(std::find(settings.begin(), settings.end(), "prioridad") != settings.end(),
++                     "a row of PC SETTINGS (page 2)");
++            ps2x::resetMenuOptionsToDefaults(model, ps2x::gameOptionsPageKeys(1));
++            t.Equals(model.current.at("prioridad"), std::string("alta"), "PC GRAPHICS > DEFAULT VALUES leaves it");
++            ps2x::resetMenuOptionsToDefaults(model, settings);
++            t.Equals(model.current.at("prioridad"), std::string("normal"), "PC SETTINGS > DEFAULT VALUES: normal");
++        });
++
++        // F1 05 prioridad T2: the pure part of applying it (ps2_prioridad.h): value -> Windows class, the class names
++        // and the log line. Applying itself is SetPriorityClass on Windows and nothing elsewhere.
++        tc.Run("prioridad: each value is its Windows priority class, and the log line says what was asked and what is",
++               [](TestCase &t)
++        {
++            using ps2x::prioridad::Clase;
++            Clase clase = Clase::Alta;
++            t.IsTrue(ps2x::prioridad::leer("normal", clase) && clase == Clase::Normal, "normal");
++            t.IsTrue(ps2x::prioridad::leer("por_encima", clase) && clase == Clase::PorEncima, "por_encima");
++            t.IsTrue(ps2x::prioridad::leer("alta", clase) && clase == Clase::Alta, "alta");
++            clase = Clase::PorEncima;
++            for (const char *bad : {"", "high", "ALTA ", "tiempo_real", "2"})
++                t.IsFalse(ps2x::prioridad::leer(bad, clase), std::string("not a value: '") + bad + "'");
++            t.IsTrue(clase == Clase::PorEncima, "a bad value leaves the class as it was");
++
++            // The values of winbase.h's NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS and HIGH_PRIORITY_CLASS.
++            t.Equals(ps2x::prioridad::claseWindows(Clase::Normal), uint32_t{0x20u}, "NORMAL_PRIORITY_CLASS");
++            t.Equals(ps2x::prioridad::claseWindows(Clase::PorEncima), uint32_t{0x8000u}, "ABOVE_NORMAL_PRIORITY_CLASS");
++            t.Equals(ps2x::prioridad::claseWindows(Clase::Alta), uint32_t{0x80u}, "HIGH_PRIORITY_CLASS");
++            t.Equals(std::string(ps2x::prioridad::valor(Clase::PorEncima)), std::string("por_encima"), "back to its value");
++
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x20u), std::string("NORMAL"), "NORMAL");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x8000u), std::string("ABOVE_NORMAL"), "ABOVE_NORMAL");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x80u), std::string("HIGH"), "HIGH");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x4000u), std::string("BELOW_NORMAL"), "BELOW_NORMAL");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x40u), std::string("IDLE"), "IDLE");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0x100u), std::string("REALTIME"), "REALTIME");
++            t.Equals(ps2x::prioridad::nombreClaseWindows(0u), std::string("0x0"), "0 (GetPriorityClass failed)");
++
++            t.Equals(ps2x::prioridad::lineaRegistro(Clase::PorEncima, true, 0u, 0x8000u),
++                     std::string("[prioridad] clase: por_encima (pedida) -> ABOVE_NORMAL ok"), "asked and got");
++            t.Equals(ps2x::prioridad::lineaRegistro(Clase::Normal, true, 0u, 0x20u),
++                     std::string("[prioridad] clase: normal (pedida) -> NORMAL ok"), "normal");
++            t.Equals(ps2x::prioridad::lineaRegistro(Clase::Alta, true, 0u, 0x80u),
++                     std::string("[prioridad] clase: alta (pedida) -> HIGH ok"), "alta");
++            t.Equals(ps2x::prioridad::lineaRegistro(Clase::Alta, false, 5u, 0x20u),
++                     std::string("[prioridad] clase: alta (pedida) -> NORMAL (SetPriorityClass fallo, error 5)"),
++                     "SetPriorityClass failed: the error and the class the process kept");
++            t.Equals(ps2x::prioridad::lineaRegistro(Clase::Alta, true, 0u, 0x8000u),
++                     std::string("[prioridad] clase: alta (pedida) -> ABOVE_NORMAL (distinta)"),
++                     "it did not fail but the process has another class");
++        });
++
++        // F1 05 prioridad T2 (review): at start, normal (the default) leaves the class the process was given (start
++        // /high, Process Lasso...), as before the option existed; por_encima and alta set theirs. Live changes from the
++        // menu apply all three (aplicar).
++        tc.Run("prioridad at start: normal leaves the inherited class with a line saying so, por_encima and alta apply",
++               [](TestCase &t)
++        {
++            using ps2x::prioridad::Clase;
++            t.IsFalse(ps2x::prioridad::aplicarAlArrancar(Clase::Normal), "normal: SetPriorityClass is not called");
++            t.IsTrue(ps2x::prioridad::aplicarAlArrancar(Clase::PorEncima), "por_encima: applied");
++            t.IsTrue(ps2x::prioridad::aplicarAlArrancar(Clase::Alta), "alta: applied");
++            t.Equals(ps2x::prioridad::lineaArranqueSinCambio(0x80u),
++                     std::string("[prioridad] arranque: normal, se deja la clase del proceso (HIGH)"),
++                     "the line names the class left (HIGH)");
++            t.Equals(ps2x::prioridad::lineaArranqueSinCambio(0x20u),
++                     std::string("[prioridad] arranque: normal, se deja la clase del proceso (NORMAL)"),
++                     "and NORMAL when nothing set one");
++        });
++
+         // F1 05 controles-pc T2 (S2): the driving buttons come back without the other PC extras, with F1 05's own
+         // defaults (its DualShock 2 layout A: X accelerates, square brakes, R1/L1 change gear, R2 looks back and
+         // triangle changes the camera) and triangle as one more choice.
+diff --git a/ps2xTest/src/ps2_user_paths_tests.cpp b/ps2xTest/src/ps2_user_paths_tests.cpp
+index eb5d851..d3eff5a 100644
+--- a/ps2xTest/src/ps2_user_paths_tests.cpp
++++ b/ps2xTest/src/ps2_user_paths_tests.cpp
+@@ -813,12 +813,12 @@ void register_ps2_user_paths_tests()
+             }
+             // Fase 4 (odd/tasks/sin-extras.md T1): without F1 06's PC extras their rows are left out (eighteen: F1 05
+             // keeps fov, odd/tasks/opciones-pc.md T10).
+-            t.Equals(ps2x::optionSpecs().size(), ps2x::identity::kPcExtras ? size_t{38} : size_t{25},
+-                     "thirty-eight options with the PC extras (fase 5: fifteen more; lejania: two; vigilante: one; "
++            t.Equals(ps2x::optionSpecs().size(), ps2x::identity::kPcExtras ? size_t{39} : size_t{26},
++                     "thirty-nine options with the PC extras (fase 5: fifteen more; lejania: two; vigilante: one; "
+                      "controles: five; F1 05 controles-pc T2: the camera and zona_muerta; multinucleo T5: one; "
+-                     "audio 0262: audio_backend), "
+-                     "twenty-five without them (F1 05 T10: fov stays; controles-pc T2: the six driving buttons and "
+-                     "zona_muerta; multinucleo T5: multinucleo; audio 0262: audio_backend)");
++                     "audio 0262: audio_backend; prioridad T2: prioridad), "
++                     "twenty-six without them (F1 05 T10: fov stays; controles-pc T2: the six driving buttons and "
++                     "zona_muerta; multinucleo T5: multinucleo; audio 0262: audio_backend; prioridad T2: prioridad)");
+ 
+             const std::string development = ps2x::defaultOptionsText(true);
+             const ps2x::OptionsFile parsedDevelopment = ps2x::parseOptions(development, "opciones.ini", true);

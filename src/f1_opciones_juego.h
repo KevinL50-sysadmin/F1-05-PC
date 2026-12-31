@@ -138,6 +138,68 @@ if Menu and Menu.mMenuOutcomeItems and Menu.mMenuTextItems and Menu.mMenuCallbac
 end
 )lua";
 
+    // odd/tasks/salir-del-juego.md T2 (S2-S3): QUIT GAME / SALIR DEL JUEGO, the last entry of the main menu
+    // (FrontEnd/Scripts/Offline/MainMenu.lua: Menu = ClassTextMenu with three fixed tables of 9 entries, INSTANT RACE ...
+    // EXTRAS, filled at load; customActivate leaves them alone and calls Menu:onActivate(), which builds the rows from
+    // them). The row is appended once at load and its texts are set by game.language() at each activation. The stock
+    // onSelect picks by Menu:getCurrentMenuItem() and otherwise sends the row's outcome to the graph (Offline.xml), so X
+    // on our row is caught before it, with the same guards (X, top of the graph, no outcome sent), and opens the game's
+    // own dialog: gConfirm.start(message, callback, ok, cancel) (Frontend/Scripts/Confirm.lua) calls callback(1) on X
+    // and callback(-1) on TRIANGLE; the callback closes it with graph.pop(), as ONLINE's does. Only 1 asks the bridge to
+    // quit (ps2x:salir: PS2Runtime::requestStop, the same as closing the window). The dialog's buttons are fixed (no
+    // cursor): NO is TRIANGLE. A Lua error in the game's handlers ends in its panic (exit 1, 0x29F77C), so ours run under
+    // pcall; an error there leaves the stock menu (ps2x:salir_error is logged).
+    constexpr const char *kExtensionSalir = R"lua(
+if Menu and Menu.mMenuTextItems and Menu.mMenuOutcomeItems and Menu.mHelpText and Menu.onActivate and onSelect
+   and os and os.getenv then
+  local G = os.getenv
+  local M = Menu
+  local s = {p = 1}
+  while M.mMenuTextItems[s.p] ~= nil do s.p = s.p + 1 end
+  local tablas = {"mMenuTextItems", "mMenuOutcomeItems", "mHelpText"}
+  local ingles = {"QUIT GAME", "ps2x:salir", "Close the game."}
+  for n = 1, 3 do M[tablas[n]][s.p] = ingles[n] end
+  local function textos()
+    s.es = game and game.language and game.language() == game.spanish
+    if s.es then
+      M.mMenuTextItems[s.p] = "SALIR DEL JUEGO"
+      M.mHelpText[s.p] = "Cierra el juego."
+    else
+      M.mMenuTextItems[s.p] = "QUIT GAME"
+      M.mHelpText[s.p] = "Close the game."
+    end
+  end
+  local activa = M.onActivate
+  M.onActivate = function(m)
+    pcall(textos)
+    return activa(m)
+  end
+  local function llamada(r)
+    pcall(function()
+      graph.pop()
+      if r == 1 then G("ps2x:salir", 1) end
+    end)
+  end
+  local function preguntar()
+    local c = {"Do you want to quit the game?", "YES", "NO"}
+    if s.es then c = {"\194\191Quieres salir del juego?", "S\195\141", "NO"} end
+    sfx.play(sfx.select)
+    gConfirm.start(c[1], llamada, c[2], c[3])
+  end
+  local seleccionar = onSelect
+  onSelect = function(a, b)
+    if a == 1 and graph.is_top() and M.mOutcomeSent == false and M:getCurrentMenuItem() == s.p then
+      if not pcall(preguntar) then
+        G("ps2x:salir_error", 1)
+      end
+      M:resetAttract()
+      return
+    end
+    return seleccionar(a, b)
+  end
+end
+)lua";
+
     struct Extension
     {
         const char *trozo; // claveTrozo of the game's chunk
@@ -163,7 +225,7 @@ end
     // - TRIANGLE on a value page discards (Menu:revertValues and ps2x:descartar: the values of when it was opened) and
     //   goes back to the list; on the list it leaves like the stock screen (page 0 again).
     // - Left/right: the game's own; a row that asks for it (DEFAULT VALUES: ps2x:por_defecto, SUPERSAMPLING: it may
-    //   turn DOUBLE RESOLUTION off) has the page rebuilt.
+    //   lower RESOLUTION; RESOLUTION: 4X raises SUPERSAMPLING to X16) has the page rebuilt.
     // PC rows only use the bridge (never game.*), so the profile is not modified and OPTIONS asks for no memory card
     // save. Texts by game.language() == game.spanish at each activation, accents as UTF-8 decimal escapes; ON/OFF are
     // the game's keys. At most 24 locals at once in a function (F1 06): the main function has 15 with ps2x_original.
@@ -188,9 +250,10 @@ if Menu and Menu.onActivate and Menu.onDeactivate and Menu.revertValues and Menu
   local S = {objetos = M.mMenuObjects, ayuda = M.mHelpText, titulo = M.mMenuTitle, botones = M.mButtonAdjustFunc,
     pausa = M.onCustomRender ~= nil, fila = 1}
   local cuerpos = {[1] = "=ps2x:graficos-pc", [2] = "=ps2x:ajustes-pc", [3] = "=ps2x:pantalla-pc",
-    [5] = "=ps2x:opciones-pc", [6] = "=ps2x:controles-pc"}
+    [5] = "=ps2x:opciones-pc", [6] = "=ps2x:controles-pc", [7] = "=ps2x:sonido-pc"}
   local titulos = {[1] = {"GR\195\129FICOS PC", "PC GRAPHICS"}, [2] = {"AJUSTES PC", "PC SETTINGS"},
-    [3] = {"PANTALLA PC", "PC DISPLAY"}, [5] = {"OPCIONES PC", "PC OPTIONS"}, [6] = {"CONTROLES PC", "PC CONTROLS"}}
+    [3] = {"PANTALLA PC", "PC DISPLAY"}, [5] = {"OPCIONES PC", "PC OPTIONS"}, [6] = {"CONTROLES PC", "PC CONTROLS"},
+    [7] = {"SONIDO PC", "PC SOUND"}}
   local A = {G = G, pausa = S.pausa}
   A.T = function(es, en)
     if game and game.language and game.language() == game.spanish then return es end
@@ -480,17 +543,20 @@ end
 return function(lista, A)
   local T = A.T
   A.entrada(lista, 1, T("GR\195\129FICOS PC", "PC GRAPHICS"),
-    T("Filtro de imagen, supersampling, doble resoluci\195\179n, sincronizaci\195\179n vertical, contador de FPS, modo de pantalla y procesador multin\195\186cleo.",
-      "Image filter, supersampling, double resolution, vertical sync, FPS counter, screen mode and multi-core processing."))
+    T("Filtro de imagen, supersampling, resoluci\195\179n, sincronizaci\195\179n vertical, contador de FPS, modo de pantalla y procesador multin\195\186cleo.",
+      "Image filter, supersampling, resolution, vertical sync, FPS counter, screen mode and multi-core processing."))
   A.entrada(lista, 3, T("PANTALLA PC", "PC DISPLAY"),
     T("Forma de la imagen, tama\195\177o de la ventana y dibujo de los gr\195\161ficos (al reiniciar).",
       "Picture shape, window size and graphics renderer (on restart)."))
   A.entrada(lista, 2, T("AJUSTES PC", "PC SETTINGS"),
-    T("Volumen, latencia del sonido, sonido mono, vibraci\195\179n y campo de visi\195\179n.",
-      "Volume, audio latency, mono sound, vibration and field of view."))
+    T("Volumen, vibraci\195\179n, campo de visi\195\179n y prioridad del proceso.",
+      "Volume, vibration, field of view and process priority."))
   A.entrada(lista, 6, T("CONTROLES PC", "PC CONTROLS"),
     T("Los botones de conducci\195\179n (pulsando el bot\195\179n o con las flechas) y la zona muerta del stick.",
       "The driving buttons (pressing the button or with the arrows) and the stick dead zone."))
+  A.entrada(lista, 7, T("SONIDO PC", "PC SOUND"),
+    T("Sonido del PC: latencia, est\195\169reo o mono, sistema de audio y registro (estos dos, al reiniciar).",
+      "PC sound: latency, stereo or mono, audio system and log file (these two, on restart)."))
 end
 )lua";
 
@@ -509,9 +575,9 @@ return function(lista, A)
   A.fila(lista, "supersampling", "SUPERSAMPLING", {{"X1", 1}, {"X2", 2}, {"X4", 4}, {"X8", 8}, {"X16", 16}},
     T("Bordes m\195\161s suaves (dibujo por GPU). Cuanto m\195\161s alto, m\195\161s trabajo para la tarjeta gr\195\161fica.",
       "Smoother edges (GPU renderer). The higher, the more work for the graphics card."), A.rehacer)
-  A.fila(lista, "alta_resolucion", T("DOBLE RESOLUCI\195\147N", "DOUBLE RESOLUTION"), onoff,
-    T("La imagen con el doble de ancho y de alto. Necesita supersampling X4 o m\195\161s.",
-      "The picture at twice the width and height. Needs supersampling X4 or more."))
+  A.fila(lista, "alta_resolucion", T("RESOLUCI\195\147N", "RESOLUTION"), {{"PS2", 0}, {"2X", 1}, {"4X", 2}},
+    T("2X: el doble de ancho y alto (supersampling X4 o m\195\161s). 4X: cuatro veces y supersampling X16; para gr\195\161ficas de sobremesa (en una ROG Ally X no llega a 15 fps).",
+      "2X: twice the width and height (supersampling X4 or more). 4X: four times with supersampling X16; for desktop graphics cards (under 15 fps on a ROG Ally X)."), A.rehacer)
   A.fila(lista, "vsync", T("SINCRONIZACI\195\147N VERTICAL", "VERTICAL SYNC"), onoff,
     T("La imagen cambia al ritmo del monitor, sin cortes. El juego va a la misma velocidad.",
       "The picture changes with the monitor, without tearing. The game runs at the same speed."))
@@ -534,18 +600,16 @@ return function(lista, A)
 end
 )lua";
 
+    // portes-f106 T4: the audio latency and the sound output moved to PC SOUND (kPaginaSonidoPc).
+    // prioridad T2 (odd/tasks/prioridad.md S1, S3, L3): PROCESS PRIORITY (prioridad, PS2X_PRIORIDAD), the last row:
+    // the runtime's normal, por_encima and alta (0, 1, 2), with Task Manager's names; live (applyLive), no "(ON
+    // RESTART)". Here and not on PC GRAPHICS, whose 7 rows and DEFAULT VALUES are what fits in the pause
+    // (kPaginaControlesPc); this page had 3 rows, and it is a setting of the PC, not of the picture.
     constexpr const char *kPaginaAjustesPc = R"lua(
 return function(lista, A)
   local T = A.T
   A.deslizador(lista, "volumen", T("VOLUMEN GENERAL", "MASTER VOLUME"),
     T("El volumen de todo el sonido del juego.", "The volume of all the game's sound."))
-  A.fila(lista, "latencia_audio", T("LATENCIA DEL SONIDO", "AUDIO LATENCY"),
-    {{T("AUTOM\195\129TICA", "AUTOMATIC"), 0}, {T("BAJA", "LOW"), 1}, {T("ALTA", "HIGH"), 2}},
-    T("Autom\195\161tica: de 43 a 128 ms seg\195\186n el PC. Baja: 43 ms. Alta: 128 ms, para un PC lento.",
-      "Automatic: 43 to 128 ms as the PC needs. Low: 43 ms. High: 128 ms, for a slow PC."))
-  A.fila(lista, "audio_mono", T("SALIDA DE SONIDO", "SOUND OUTPUT"), {{T("EST\195\137REO", "STEREO"), 0}, {"MONO", 1}},
-    T("Mono: los dos canales juntos, para un solo altavoz o un solo o\195\173do.",
-      "Mono: both channels together, for a single speaker or one ear."))
   A.deslizador(lista, "vibracion", T("VIBRACI\195\147N", "VIBRATION"),
     T("La fuerza de la vibraci\195\179n del mando y del volante. Al m\195\173nimo, sin vibraci\195\179n.",
       "How strong the pad and wheel vibration is. At the minimum, no vibration."))
@@ -553,6 +617,10 @@ return function(lista, A)
     {{"NORMAL", 0}, {"+5 %", 5}, {"+10 %", 10}, {"+15 %", 15}, {"+20 %", 20}, {"+25 %", 25}, {"+30 %", 30}},
     T("Las c\195\161maras de la carrera m\195\161s abiertas: se ve m\195\161s a los lados. El HUD y los men\195\186s no cambian.",
       "Wider race cameras: you see more to the sides. The HUD and the menus do not change."))
+  A.fila(lista, "prioridad", T("PRIORIDAD DEL PROCESO", "PROCESS PRIORITY"),
+    {{"NORMAL", 0}, {T("MEDIA-ALTA", "ABOVE NORMAL"), 1}, {T("ALTA", "HIGH"), 2}},
+    T("La prioridad de Windows del juego, como en el Administrador de tareas. Alta puede quitar tiempo de CPU a otros programas.",
+      "The game's Windows priority, as in Task Manager. High can take CPU time from other programs."))
   A.defecto(lista, T("Izquierda o derecha: las filas de esta p\195\161gina vuelven a sus valores por defecto. X los guarda.",
     "Left or right: the rows of this page go back to their default values. X saves them."))
 end
@@ -671,6 +739,43 @@ return function(lista, A)
 end
 )lua";
 
+    // portes-f106 T4 (a port of F1 06's opciones-nativas S3, its patch 0261): PC SOUND, page 7. AUDIO LATENCY and
+    // SOUND OUTPUT (moved from PC SETTINGS; live), then AUDIO SYSTEM (audio_backend) and LOG FILE (registro), which
+    // the runtime reads once at start: "(ON RESTART)" on the values that are not the one in use
+    // (ps2x:audio_backend_en_uso, ps2x:registro_en_uso, f1_overrides.cpp; ps2x::optionNumberInUse), as the renderer on
+    // PC DISPLAY. Unlike F1 06 it is in the pause too (where F1 05's PC SETTINGS, which had the latency and the
+    // output, also is), with the same rows; DEFAULT VALUES, recordar and descartar as on the other pages.
+    constexpr const char *kPaginaSonidoPc = R"lua(
+return function(lista, A)
+  local T, G = A.T, A.G
+  A.fila(lista, "latencia_audio", T("LATENCIA DEL SONIDO", "AUDIO LATENCY"),
+    {{T("AUTOM\195\129TICA", "AUTOMATIC"), 0}, {T("BAJA", "LOW"), 1}, {T("ALTA", "HIGH"), 2}},
+    T("Autom\195\161tica: de 43 a 128 ms seg\195\186n el PC. Baja: 43 ms. Alta: 128 ms, para un PC lento.",
+      "Automatic: 43 to 128 ms as the PC needs. Low: 43 ms. High: 128 ms, for a slow PC."))
+  A.fila(lista, "audio_mono", T("SALIDA DE SONIDO", "SOUND OUTPUT"), {{T("EST\195\137REO", "STEREO"), 0}, {"MONO", 1}},
+    T("Mono: los dos canales juntos, para un solo altavoz o un solo o\195\173do.",
+      "Mono: both channels together, for a single speaker or one ear."))
+  local reiniciar = T(" (AL REINICIAR)", " (ON RESTART)")
+  local function alReiniciar(valores, clave)
+    local enUso = G("ps2x:" .. clave .. "_en_uso")
+    for k = 1, table.getn(valores) do
+      if valores[k][2] ~= enUso then valores[k][1] = valores[k][1] .. reiniciar end
+    end
+    return valores
+  end
+  A.fila(lista, "audio_backend", T("SISTEMA DE AUDIO", "AUDIO SYSTEM"),
+    alReiniciar({{"AUTO", 0}, {"WASAPI", 1}, {"DIRECTSOUND", 2}, {"WINMM", 3}}, "audio_backend"),
+    T("AUTO prueba WASAPI, DIRECTSOUND y WINMM. En Linux (Proton o Wine), si no hay sonido, prueba DIRECTSOUND o WINMM. Se aplica al reiniciar el juego.",
+      "AUTO tries WASAPI, DIRECTSOUND and WINMM. On Linux (Proton or Wine), if there is no sound, try DIRECTSOUND or WINMM. It takes effect when the game restarts."))
+  A.fila(lista, "registro", T("REGISTRO (F1-05.LOG)", "LOG FILE (F1-05.LOG)"),
+    alReiniciar({{T("NO", "OFF"), 0}, {T("S\195\141", "ON"), 1}}, "registro"),
+    T("Lo que pasa en el juego, en F1-05.log (carpeta logs), para informar de un fallo. Se aplica al reiniciar el juego.",
+      "What happens in the game, in F1-05.log (logs folder), to report a problem. It takes effect when the game restarts."))
+  A.defecto(lista, T("Izquierda o derecha: las filas de esta p\195\161gina vuelven a sus valores por defecto. X los guarda.",
+    "Left or right: the rows of this page go back to their default values. X saves them."))
+end
+)lua";
+
     // The pages' bodies by the name kExtensionPantalla asks for (loadstring("", "=ps2x:<name>")).
     inline constexpr Extension kPaginas[] = {
         {"opciones-pc", kPaginaOpcionesPc},
@@ -678,6 +783,7 @@ end
         {"ajustes-pc", kPaginaAjustesPc},
         {"pantalla-pc", kPaginaPantallaPc},
         {"controles-pc", kPaginaControlesPc},
+        {"sonido-pc", kPaginaSonidoPc},
     };
 
     // The body of a page by its key (claveTrozo of the =ps2x: name), or nullptr.
@@ -691,15 +797,16 @@ end
 
     // The runtime options of each PC page (ps2x:pagina), for ps2x:recordar, ps2x:descartar and ps2x:por_defecto: the
     // rows of kPaginas. F1 05's own list (the runtime's ps2x::gameOptionsPageKeys is F1 06's pages, with the volume
-    // on PC GRAPHICS). 6 (PC CONTROLS) is the runtime's controls page (ps2x::gameOptionsPageKeys(6), patch 0248). 0 (the
-    // game's rows), 5 (the list) and any other page: none.
+    // on PC GRAPHICS). 6 (PC CONTROLS) is the runtime's controls page (ps2x::gameOptionsPageKeys(6), patch 0248). 7 (PC
+    // SOUND, portes-f106 T4) has the audio latency and output (from 2, PC SETTINGS), the audio system and the log. 0
+    // (the game's rows), 5 (the list) and any other page: none.
     inline const std::vector<std::string> &clavesPagina(int pagina)
     {
         static const std::vector<std::string> ninguna;
         static const std::vector<std::string> graficos = {"filtro", "supersampling", "alta_resolucion", "vsync",
                                                           "mostrar_fps", "pantalla", "multinucleo"};
-        static const std::vector<std::string> ajustes = {"volumen", "latencia_audio", "audio_mono", "vibracion",
-                                                         "fov"};
+        static const std::vector<std::string> ajustes = {"volumen", "vibracion", "fov", "prioridad"};
+        static const std::vector<std::string> sonido = {"latencia_audio", "audio_mono", "audio_backend", "registro"};
         static const std::vector<std::string> pantalla = {"aspecto", "tamano_ventana", "gs"};
         static const std::vector<std::string> controles = {"boton_acelerar",     "boton_frenar",      "boton_subir_marcha",
                                                            "boton_bajar_marcha", "boton_mirar_atras", "boton_camara",
@@ -714,6 +821,8 @@ end
             return pantalla;
         case 6:
             return controles;
+        case 7:
+            return sonido;
         default:
             return ninguna;
         }
@@ -725,6 +834,7 @@ end
         {"frontend/scripts/pausemenu/profiles2005_pause/editprofile.lua", kExtensionOpciones},
         {"frontend/scripts/profiles2005/displaysettings.lua", kExtensionPantalla},
         {"frontend/scripts/pausemenu/profiles2005_pause/displaysettings.lua", kExtensionPantalla},
+        {"frontend/scripts/offline/mainmenu.lua", kExtensionSalir},
     };
 
     // F1_OPCIONES_ROTAS (only to test the fallbacks of odd/tasks/opciones-pc.md T5 in the real game): "1" serves the

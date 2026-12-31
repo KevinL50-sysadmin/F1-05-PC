@@ -27,8 +27,8 @@ the game's page in RecompLauncher). There is no photo mode and no online play.
 ## Highlights
 
 - **Native PC executable** built by static recompilation, running at **50 fps like the PAL original**.
-- **GPU rendering** (paraLLEl-GS over Vulkan, `gs = gpu`, the default) with supersampling and double resolution, and a
-  software renderer (`gs = cpu`) as a fallback when Vulkan or `pgs_puente.dll` is missing. Graphics already prepared
+- **GPU rendering** (paraLLEl-GS over Vulkan, `gs = gpu`, the default) with supersampling and a RESOLUTION of PS2, 2X
+  or 4X, and a software renderer (`gs = cpu`) as a fallback when Vulkan or `pgs_puente.dll` is missing. Graphics already prepared
   for your card are kept in `cache\`, so there is less stutter the next time.
 - **Display**: window, borderless or full screen, window size, aspect ratio (4:3, 16:9, console pixels), scaling
   filter (nearest, bilinear, sharp pixels, AMD FSR 1, CRT), V-Sync and an FPS counter.
@@ -60,16 +60,21 @@ owners.
   (v1.02)" dump, as an `.iso` file made from your own disc. Other regions and versions are not supported.
 - About 3.6 GB of free space for the game data copied from your ISO.
 - CPU: the game's speed depends mostly on the speed of one processor core. When the CPU cannot keep up, the game does
-  not skip frames: it runs in slow motion.
+  not skip frames: it runs in slow motion. AVX2 is not required, but older CPUs (such
+  as Intel Ivy Bridge, 2012) may drop below 50 fps in races.
 
 ### Performance tips
 
 - Keep the graphics renderer on **GPU** (`gs = gpu`, the default); the CPU (software) mode is much slower.
-- **Supersampling** and **double resolution** only load the graphics card: raise them if it has room, lower them if
-  it is very busy. On a slow CPU they do not help.
+- **Supersampling** and **RESOLUTION** (PS2, 2X or 4X) only load the graphics card: raise them if it has room, lower
+  them if it is very busy. On a slow CPU they do not help. 4X raises supersampling to X16 and costs more (it copies a
+  bigger picture every frame); it is for desktop graphics cards: on a ROG Ally X, X16 alone drops a race to 4-13 fps.
 - Keep **MULTI-CORE PROCESSING** on (PC GRAPHICS, `multinucleo = 1`, the default): in a race the VU1 and drawing work
   runs on a second thread while the rest of the game prepares the next frame, which helps slow CPUs and CPUs with few
   cores. The picture and the game are the same either way.
+- **PROCESS PRIORITY** (PC SETTINGS, `prioridad = normal | por_encima | alta`, normal by default) is the game's
+  Windows priority, as in Task Manager, applied at once: ABOVE NORMAL or HIGH give the game CPU time first when other
+  programs ask for it. HIGH can take CPU time from other programs.
 - Use Windows' *High performance* power plan, and close programs you don't need while you play.
 
 ## Installation
@@ -94,10 +99,13 @@ owners.
 3. Windows may show "Windows protected your PC" (SmartScreen) because the `.exe` is not signed: click **More info**
    and then **Run anyway**.
 
-If the copy is interrupted or cancelled, nothing is left half done and the game asks again. From the command line,
-`F1-05.exe --extraer-iso "path\game.iso"` copies the disc without opening the game and `F1-05.exe --comprobar-iso
-"path\game.iso"` only checks it (exit codes: 0 done or already there, 1 wrong usage, 2 not Formula One 05 PAL, 3 read,
-write or space error, 4 cancelled).
+If the copy is interrupted or cancelled, nothing is left half done and the game asks again. Every file is read back
+after copying and checked against its CRC32; a file that comes out wrong is copied again. From the command line,
+`F1-05.exe --extraer-iso "path\game.iso"` copies the disc without opening the game, `F1-05.exe --comprobar-iso
+"path\game.iso"` only checks it and `F1-05.exe --reparar-iso "path\game.iso"` checks the `data\` folder already
+copied from that disc and copies again only its damaged files (exit codes: 0 done, already there or repaired, 1 wrong
+usage, 2 not Formula One 05 PAL, 3 read, write or space error, or a file that still does not copy right, 4 cancelled,
+5 no `data\` folder of that disc to repair).
 
 Dump your own disc: the project will never tell you where to download a game image, and does not ship one.
 
@@ -106,11 +114,13 @@ Dump your own disc: the project will never tell you where to download a game ima
 - Controller, keyboard or wheel. Buttons and keys are set in `config\controls.ini`, which is explained inside; the
   button of each driving action can also be changed in the game (PC CONTROLS, below).
 - **F11** switches between window and full screen, **F10** changes the aspect ratio (4:3, 16:9, console pixels).
-- Close the window (X or Alt+F4) to quit.
+- To quit, choose QUIT GAME, the last entry of the main menu (X confirms, Triangle goes back), or close the window
+  (X or Alt+F4).
 - **PC OPTIONS** sits right below DISPLAY SETTINGS in the game's options menu (edit profile options) and in the pause
-  menu's options. It has four pages, built with the game's own menus: PC GRAPHICS (scaling filter, supersampling,
-  double resolution, V-Sync, FPS counter, screen mode, multi-core processing), PC DISPLAY (picture shape, window size,
-  graphics renderer), PC SETTINGS (volume, audio latency, mono, vibration strength, field of view) and PC CONTROLS.
+  menu's options. It has five pages, built with the game's own menus: PC GRAPHICS (scaling filter, supersampling,
+  resolution, V-Sync, FPS counter, screen mode, multi-core processing), PC DISPLAY (picture shape, window size,
+  graphics renderer), PC SETTINGS (volume, vibration strength, field of view, process priority), PC CONTROLS and PC SOUND (audio
+  latency, mono, audio system, log file).
   Each page has a
   DEFAULT VALUES row (on PC CONTROLS only from the main menu, not in the pause); X confirms and saves to
   `config\settings.ini`, Triangle undoes the changes. These settings never touch your memory card profile.
@@ -123,11 +133,19 @@ Dump your own disc: the project will never tell you where to download a game ima
   view. The same page has the sticks' DEAD ZONE: AUTOMATIC (the `zona_muerta` of `config\controls.ini`) or 0 to 30 %
   in steps of 5 %, applied at once. ACCEPT saves the page (`boton_acelerar`, `boton_frenar`, `boton_subir_marcha`,
   `boton_bajar_marcha`, `boton_mirar_atras`, `boton_camara`, `zona_muerta` in `config\settings.ini`).
-- The PC settings (window mode and size, aspect ratio, scaling filter, supersampling, double resolution, V-Sync, FPS
+- The PC settings (window mode and size, aspect ratio, scaling filter, supersampling, resolution, V-Sync, FPS
   counter in the game's own font, volume, audio latency and mono, vibration strength, field of view of the race
-  cameras, graphics renderer, multi-core processing, driving buttons, stick dead zone) are in
+  cameras, graphics renderer, multi-core processing, process priority, driving buttons, stick dead zone) are in
   `config\settings.ini`, each one explained inside (in Spanish). Delete the file to go back to the defaults. With
   RecompLauncher you can change them on the game's page.
+- **Audio:** the game tries the Windows audio systems in turn, WASAPI, then DirectSound, then WinMM, and keeps the
+  first one that plays (one that opens but stays silent for 1.5 s is skipped). `audio_backend = auto | wasapi |
+  directsound | winmm` in `config\settings.ini` (or the Audio system setting in RecompLauncher) tries that one first
+  and keeps the others as a fallback; it applies the next time the game starts. The `[audio]` lines of `F1-05.log` say
+  which system opened, on which device, and whether the sound is playing. **No sound on Linux (Proton/Wine)?** Try
+  `audio_backend = directsound` or `winmm`, and if it still fails, send `F1-05.log`. The audio system and the
+  `F1-05.log` file can also be chosen in the game, on PC OPTIONS > PC SOUND; the values not in use say ON RESTART and
+  apply the next time the game starts.
 
 ## Where everything is
 
@@ -144,14 +162,16 @@ saves.
 
 ## Known limitations
 
-- With 20 cars at the start and in the pit lane the frame rate can dip briefly below 50; the first race after
-  installing also compiles the graphics for your card once (the cache avoids it next time).
+- On slower PCs, with 20 cars at the start and in the pit lane the frame rate can dip briefly below 50; the first race
+  after installing also compiles the graphics for your card once (the cache avoids it next time).
+- Pausing on the starting grid, with all the cars in view, the pause menu runs at 25 fps. The race is not affected.
 - With the software renderer (`gs = cpu`) the pause menu sometimes does not appear: the picture stays on the last
   frame of the race. It does not happen with the GPU renderer, the default.
-- A black screen when entering a race has been reported by one player
-  ([#2](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/2)); it is being investigated.
-- No 60 fps mode (the game runs at the PAL 50 fps). Internal resolution is the PS2's (paraLLEl-GS can double it);
-  higher resolutions are upscaled.
+- One player got a black screen when entering a race
+  ([#2](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/2)); creating a new save fixed it. If it happens to you, keep
+  a copy of `saves\mc0` and send it to us.
+- No 60 fps mode (the game runs at the PAL 50 fps). Internal resolution is the PS2's, or 2 or 4 times it (RESOLUTION
+  2X or 4X); larger windows are upscaled.
 - The executable is not code-signed, so SmartScreen warns on first run.
 
 ## FAQ
@@ -194,10 +214,11 @@ Where the log is:
 - Installed: `%LOCALAPPDATA%\F1-05\logs\F1-05.log` (paste that path into the File Explorer address bar).
 - Portable: `logs\F1-05.log` inside the game folder.
 
-Each start replaces the log; the previous session stays in `F1-05.anterior.log`, so attach that one if you opened the
-game again after the problem. If the game freezes, wait about 10 seconds before closing it: the log then records
-where it got stuck (that wait is `vigilante` in `config\settings.ini`). The log holds the game version, your Windows,
-CPU, RAM, graphics card and game settings, plus folder paths that can include your Windows user name; nothing else
+Each start begins a new log and the last 5 sessions are kept: the previous one is `F1-05.anterior.log` (then
+`F1-05.anterior-2.log` to `-4.log`), so attach that one if you opened the game again after the problem. If the game
+freezes, wait about 10 seconds before closing it: the log then records where it got stuck (that wait is `vigilante`
+in `config\settings.ini`). The log holds the game version, your Windows, CPU, RAM, screen, graphics card and its
+driver, Windows power mode and game settings, plus folder paths that can include your Windows user name; nothing else
 from your PC.
 
 ## Support the project
@@ -270,8 +291,8 @@ lo que necesita un PC: ventana o pantalla completa, dibujo por GPU, mando, tecla
 los menús del propio juego (**OPCIONES PC**) y en un archivo (o en la ficha de RecompLauncher). No tiene modo foto ni
 juego en red.
 
-**Funciones:** 50 fps como el original PAL; dibujo por GPU (paraLLEl-GS, Vulkan) con supersampling y doble
-resolución, o por CPU de respaldo; ventana, sin bordes o pantalla completa; aspecto 4:3, 16:9 o píxeles de la consola;
+**Funciones:** 50 fps como el original PAL; dibujo por GPU (paraLLEl-GS, Vulkan) con supersampling y
+RESOLUCIÓN PS2, 2X o 4X, o por CPU de respaldo; ventana, sin bordes o pantalla completa; aspecto 4:3, 16:9 o píxeles de la consola;
 filtros de escalado (más cercano, bilineal, píxeles nítidos, AMD FSR 1, CRT); sincronización vertical y contador de
 FPS; mando, teclado y volante, con vibración, y botones de conducción y zona muerta del stick elegibles en el menú;
 memory cards en `saves\`; informes de fallo con el log adjunto.
@@ -279,12 +300,17 @@ memory cards en `saves\`; informes de fallo con el log adjunto.
 **Requisitos:** Windows 10/11 de 64 bits, tarjeta gráfica con Vulkan (sin ella, modo Software, mucho más lento), unos
 3,6 GB libres y **tu propia copia de Formula One 05 PAL (SCES-53033)**, el volcado Redump "Europe, Australia (v1.02)",
 en una `.iso` hecha de tu disco. Lo que más cuenta es la velocidad de un núcleo de la CPU: si no llega, el juego va a
-cámara lenta (no se salta fotogramas).
+cámara lenta (no se salta fotogramas). No hace falta AVX2, pero las CPU antiguas (como Intel Ivy Bridge, de
+2012) pueden bajar de 50 fps en carrera.
 
-**Rendimiento:** deja el dibujo en GPU (el de serie). El supersampling y la doble resolución solo cargan la tarjeta
-gráfica: con una CPU justa no ayudan. Deja encendido el PROCESADOR MULTINÚCLEO (GRÁFICOS PC, `multinucleo = 1`, el
+**Rendimiento:** deja el dibujo en GPU (el de serie). El supersampling y la RESOLUCIÓN (PS2, 2X o 4X) solo cargan la
+tarjeta gráfica: con una CPU justa no ayudan. 4X sube el supersampling a X16 y cuesta más (copia una imagen mayor cada
+fotograma); es para gráficas de sobremesa: en una ROG Ally X, X16 por sí solo deja la carrera en 4-13 fps. Deja encendido el PROCESADOR MULTINÚCLEO (GRÁFICOS PC, `multinucleo = 1`, el
 de serie): en carrera el trabajo de la VU1 y del dibujo va en otro hilo mientras el resto del juego prepara la imagen
-siguiente, lo que ayuda a las CPU lentas o de pocos núcleos; la imagen y el juego no cambian. Usa el plan de energía
+siguiente, lo que ayuda a las CPU lentas o de pocos núcleos; la imagen y el juego no cambian. La PRIORIDAD DEL PROCESO
+(AJUSTES PC, `prioridad = normal | por_encima | alta`, normal de serie) es la prioridad de Windows del juego, como en el
+Administrador de tareas, y se aplica al momento: MEDIA-ALTA o ALTA dan antes tiempo de CPU al juego cuando
+otros programas lo piden; ALTA puede quitar tiempo de CPU a otros programas. Usa el plan de energía
 Alto rendimiento y cierra lo que no necesites.
 
 **Instalación:** descarga el instalador o el `.zip` portable de
@@ -299,14 +325,15 @@ del juego en el lanzador. Si Windows avisa con SmartScreen ("Windows protegió s
 distribuye.
 
 **Controles y opciones:** mando, teclado o volante, con vibración; botones y teclas en `config\controls.ini`. F11
-pantalla completa o ventana, F10 aspecto (4:3, 16:9, píxeles de la consola). Para salir, cierra la ventana. Las
-opciones de PC (ventana, tamaño, aspecto, filtro de escalado, supersampling, doble resolución, sincronización
+pantalla completa o ventana, F10 aspecto (4:3, 16:9, píxeles de la consola). Para salir, SALIR DEL JUEGO (la última entrada del menú principal; ✕ confirma, △ vuelve) o cierra la ventana. Las
+opciones de PC (ventana, tamaño, aspecto, filtro de escalado, supersampling, resolución, sincronización
 vertical, contador de FPS con la letra del juego, volumen, latencia y mono del sonido, vibración, campo de visión de
-las cámaras de la carrera, dibujo por GPU o CPU, procesador multinúcleo, botones de conducción y zona muerta) están en
+las cámaras de la carrera, dibujo por GPU o CPU, procesador multinúcleo, prioridad del proceso, botones de conducción y zona muerta) están en
 `config\settings.ini`, explicadas dentro; bórralo para volver a las de serie. Con RecompLauncher se cambian en la
 ficha del juego. Dentro del juego, **OPCIONES PC** está justo debajo de OPCIONES DE PANTALLA, en el menú de
-opciones del perfil y en el de la pausa, con cuatro páginas (GRÁFICOS PC, con el contador de FPS y el procesador
-multinúcleo; PANTALLA PC; AJUSTES PC, con el campo de visión, y CONTROLES PC); ✕ confirma y guarda, △ deshace. En **CONTROLES PC** se
+opciones del perfil y en el de la pausa, con cinco páginas (GRÁFICOS PC, con el contador de FPS y el procesador
+multinúcleo; PANTALLA PC; AJUSTES PC, con el volumen, la vibración, el campo de visión y la prioridad del proceso; CONTROLES PC, y SONIDO PC,
+con la latencia, el mono, el sistema de audio y el registro); ✕ confirma y guarda, △ deshace. En **CONTROLES PC** se
 cambia el botón de las seis acciones de conducción (acelerar, frenar, subir marcha, bajar marcha, mirar atrás y
 cambiar vista): ✕ en una acción y luego el botón nuevo (START cancela), o con izquierda y derecha; si otra acción
 lo tenía, pasa al suyo o a uno libre. Los gatillos conservan la presión (acelerar con R2, o RT en un mando de Xbox,
@@ -317,24 +344,34 @@ AUTOMÁTICA (la `zona_muerta` de `config\controls.ini`) o de 0 a 30 % de 5 en 5,
 `config\settings.ini` (`boton_acelerar`, `boton_frenar`, `boton_subir_marcha`, `boton_bajar_marcha`,
 `boton_mirar_atras`, `boton_camara`, `zona_muerta`); VALORES POR DEFECTO solo está en la del menú principal.
 
+**Sonido:** el juego prueba los sistemas de audio de Windows por orden, WASAPI, luego DirectSound y luego WinMM, y se
+queda con el primero que suena (si uno abre pero no pide sonido en 1,5 s, pasa al siguiente). `audio_backend = auto |
+wasapi | directsound | winmm` en `config\settings.ini` (o el ajuste de sistema de audio de RecompLauncher) empieza por
+ese y deja los otros de respaldo; se aplica al volver a arrancar el juego. Las líneas `[audio]` de `F1-05.log` dicen
+qué sistema se abrió, con qué dispositivo y si suena. **¿Sin sonido en Linux (Proton/Wine)?** Prueba
+`audio_backend = directsound` o `winmm` y, si sigue igual, envía `F1-05.log`. El sistema de audio y el registro
+(`F1-05.log`) también se eligen dentro del juego, en OPCIONES PC > SONIDO PC; los valores que no están en uso dicen
+AL REINICIAR y se aplican al volver a arrancar el juego.
+
 **Dónde está todo:** en la portable, todo dentro de la carpeta del juego (`data\`, `config\`, `saves\mc0` y
 `saves\mc1`, `logs\`, `cache\`). Instalado: opciones y partidas en `Documentos\Mis juegos\F1-05`, y el log y la caché en
 `%LOCALAPPDATA%\F1-05`.
 
 **Limitaciones conocidas:** con 20 coches en la salida y en boxes las imágenes por segundo pueden bajar un momento
 de 50, y la primera carrera tras instalar compila una vez los gráficos para tu tarjeta; con el dibujo por CPU
-(`gs = cpu`) el menú de pausa a veces no se ve (con la GPU, la de serie, no pasa); un jugador ha visto la pantalla en
-negro al entrar en carrera ([#2](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/2)), en investigación; sin
-modo de 60 fps; el `.exe` no está firmado.
+(`gs = cpu`) el menú de pausa a veces no se ve (con la GPU, la de serie, no pasa); un jugador vio la pantalla en
+negro al entrar en carrera ([#2](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/2)) y se arregló al crear una
+partida guardada nueva; si te pasa, guarda una copia de `saves\mc0` y envíanosla; sin modo de 60 fps; el `.exe` no está firmado.
 
 **Cómo enviar un fallo:** si juegas con RecompLauncher y el juego se cierra por un fallo, el lanzador te ofrece enviar
 el informe con `F1-05.log` ya adjunto. Si no, abre un issue en https://github.com/KevinL50-sysadmin/F1-05-PC/issues
 (hace falta una cuenta gratuita de GitHub), cuenta qué estabas haciendo y adjunta `F1-05.log`. Está en
 `%LOCALAPPDATA%\F1-05\logs\F1-05.log` (instalado; pega la ruta en la barra del Explorador) o en `logs\F1-05.log`
-dentro de la carpeta del juego (portable). Cada arranque lo sustituye: la partida anterior queda en
-`F1-05.anterior.log`, adjúntalo si volviste a abrir el juego después del fallo. Si el juego se congela, espera unos 10
-segundos antes de cerrarlo: así el log anota dónde se quedó parado. El log lleva la versión del juego, tu Windows, CPU,
-RAM, tarjeta gráfica y opciones, y rutas de carpetas que pueden incluir tu nombre de usuario de Windows; nada más de tu
+dentro de la carpeta del juego (portable). Cada arranque empieza uno nuevo y se guardan las 5 últimas partidas: la
+anterior es `F1-05.anterior.log` (y luego `F1-05.anterior-2.log` a `-4.log`), adjúntalo si volviste a abrir el juego
+después del fallo. Si el juego se congela, espera unos 10 segundos antes de cerrarlo: así el log anota dónde se quedó
+parado. El log lleva la versión del juego, tu Windows, CPU, RAM, pantalla, tarjeta gráfica y su driver, modo de
+energía de Windows y opciones, y rutas de carpetas que pueden incluir tu nombre de usuario de Windows; nada más de tu
 PC.
 
 **Comunidad:** el Discord Formula One 2005/2006 PC (la comunidad de F1 05 PC y F1 06 PC), para dudas y charla:

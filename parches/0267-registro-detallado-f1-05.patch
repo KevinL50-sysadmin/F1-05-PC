@@ -1,0 +1,1290 @@
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 183b840..073ba0e 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -509,6 +509,8 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_salida.cpp
+     src/lib/ps2_cabecera.cpp
+     src/lib/ps2_cabecera_win.cpp
++    src/lib/ps2_registro.cpp
++    src/lib/ps2_registro_win.cpp
+     src/lib/ps2_fallo.cpp
+     src/lib/ps2_lua_traza.cpp
+     src/lib/ps2_version.cpp
+diff --git a/ps2xRuntime/include/ps2_registro.h b/ps2xRuntime/include/ps2_registro.h
+new file mode 100644
+index 0000000..9ab0e2a
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_registro.h
+@@ -0,0 +1,120 @@
++#pragma once
++
++#include <cstdint>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++// Registro detallado (odd/tasks/registro-detallado.md T1, parche 0268): lo que F1-05.log cuenta de la partida ademas de
++// la cabecera (ps2_cabecera.h):
++//   [contexto] t=12.3 menus -> carrera                       (S2: hora en las lineas de sucesos y en las periodicas)
++//   [energia] t=0.2 inicio modo=equilibrado plan="Equilibrado" plan_guid=381b4222-... aumento_cpu=agresivo corriente=enchufado bateria=no
++//   [energia] t=95.4 cambio=modo,aumento_cpu modo=maximo-rendimiento plan="..." ...            (S5, por suceso)
++//   [ventana] t=40.1 foco perdido / [ventana] t=52.7 foco recuperado                              (S6)
++//   [pantalla] principal 1920x1080 144Hz / [pantalla] t=2.1 ventana 1920x1080 144Hz                (S7)
++//   [gpu] adaptador=0 nombre="AMD Radeon 890M Graphics" fabricante=AMD driver=32.0.21013.1000 memoria=512MB (S7)
++// Y se guardan las 5 ultimas partidas (S8). Ninguna linea lleva rutas ni nombres del usuario o del equipo (S10).
++
++// Segundos desde el arranque del programa (std::chrono::steady_clock): el reloj de todos los "t=" del registro, el del
++// runtime y el del juego (src/, [f1-05:exit] y demas), para que las horas de unas y otras lineas casen.
++double ps2LogSeconds();
++
++namespace ps2x::registro
++{
++    // ---- S8: las 5 ultimas partidas ----
++    // F1-05.log (la actual), F1-05.anterior.log (la de antes, como hasta ahora), F1-05.anterior-2.log,
++    // F1-05.anterior-3.log y F1-05.anterior-4.log (la mas vieja).
++    inline constexpr unsigned kPartidasGuardadas = 5u;
++
++    // Los kPartidasGuardadas nombres de <directorio>/<nombre>..., de la actual a la mas vieja.
++    std::vector<std::filesystem::path> nombresDeRegistros(const std::filesystem::path &directorio,
++                                                          const std::string &nombre);
++
++    // Antes de abrir el registro nuevo: cada uno pasa al siguiente nombre (la mas vieja se pierde) y queda libre el de
++    // la actual. Lo que no se pueda renombrar se deja como esta. Nunca lanza.
++    void rotarRegistros(const std::filesystem::path &directorio, const std::string &nombre);
++
++    // ---- S5: energia ----
++    // Modo de energia efectivo de Windows (EFFECTIVE_POWER_MODE): 0 ahorro-bateria, 1 mejor-bateria, 2 equilibrado,
++    // 3 rendimiento, 4 maximo-rendimiento, 5 modo-juego, 6 realidad-mixta; < 0 desconocido; otro: desconocido-<n>.
++    std::string nombreModoEnergia(int modo);
++
++    // Aumento de la CPU del plan (PERFBOOSTMODE): 0 desactivado, 1 activado, 2 agresivo, 3 eficiente, 4
++    // eficiente-agresivo, 5 agresivo-garantizado, 6 eficiente-agresivo-garantizado; < 0 desconocido; otro:
++    // desconocido-<n>.
++    std::string nombreAumentoCpu(int valor);
++
++    struct Energia
++    {
++        int modo = -1;            // EFFECTIVE_POWER_MODE; < 0: desconocido
++        std::string plan;         // nombre del plan activo; vacio: desconocido
++        std::string planGuid;     // su GUID (8-4-4-4-12 en minusculas); vacio: desconocido
++        int aumentoCpu = -1;      // PERFBOOSTMODE del plan con la corriente de ahora; < 0: desconocido
++        int corriente = -1;       // 1 enchufado, 0 bateria; < 0: desconocido
++        int bateria = -1;         // porcentaje 0-100; < 0: sin bateria o desconocido
++    };
++
++    // Lo que cambia de antes (lo ultimo escrito) a ahora y merece una linea, separado por comas en el orden
++    // modo,plan,aumento_cpu,corriente,bateria; vacio: nada. La bateria solo cuenta si se mueve 5 puntos o mas desde lo
++    // escrito (o pasa a saberse o a no saberse): asi no hay una linea por punto.
++    std::string cambiosDeEnergia(const Energia &antes, const Energia &ahora);
++
++    // "[energia] t=<s> <que> modo=.. plan=".." plan_guid=.. aumento_cpu=.. corriente=enchufado|bateria|desconocida
++    // bateria=<n>%|no"; que: "inicio" o "cambio=<cambiosDeEnergia>".
++    std::string lineaEnergia(double segundos, const std::string &que, const Energia &energia);
++
++    // ---- S6: foco de la ventana ----
++    // "[ventana] t=<s> foco perdido" / "[ventana] t=<s> foco recuperado".
++    std::string lineaFoco(double segundos, bool foco);
++
++    // ---- S7: pantalla y GPU ----
++    struct Pantalla
++    {
++        unsigned ancho = 0u; // 0: desconocida
++        unsigned alto = 0u;
++        unsigned hz = 0u;    // 0: desconocida
++    };
++
++    // "[pantalla] <donde> 1920x1080 144Hz"; con segundos >= 0, "[pantalla] t=<s> <donde> ...".
++    std::string lineaPantalla(double segundos, const char *donde, const Pantalla &pantalla);
++
++    // Fabricante por el identificador PCI: AMD, NVIDIA, Intel, Microsoft, Qualcomm, Apple, ARM; si no, 0x<hex>.
++    std::string nombreFabricante(uint32_t fabricante);
++
++    // VkPhysicalDeviceProperties::driverVersion como la da cada fabricante: NVIDIA 566.36 (10.8 bits), Intel en
++    // Windows 101.6130 (18.14), el resto como VK_MAKE_API_VERSION (AMD 2.0.341). 0: "desconocido".
++    std::string versionDriverVulkan(uint32_t fabricante, uint32_t version);
++
++    // La version del driver de Windows (DXGI UMDVersion, cuatro numeros de 16 bits): 32.0.21013.1000. 0: "desconocido".
++    std::string versionDriverWindows(uint64_t version);
++
++    struct Gpu
++    {
++        std::string nombre;
++        uint32_t fabricante = 0u;
++        uint64_t driver = 0u;      // DXGI UMDVersion; 0: desconocido
++        uint64_t memoriaBytes = 0u; // memoria de video propia; 0: no se escribe
++    };
++
++    // "[gpu] adaptador=<n> nombre=".." fabricante=.. driver=<Windows> [nvidia=<la de NVIDIA, 621.24>] [memoria=<n>MB]".
++    std::string lineaGpu(unsigned adaptador, const Gpu &gpu);
++
++    // ---- Lo que se lee del PC (Windows; en otros sistemas no hace nada) ----
++    // Las lineas [pantalla] (pantalla principal) y [gpu] (cada adaptador que no sea el de software) para la cabecera.
++    // No lanza: lo que no se pueda leer no sale.
++    std::vector<std::string> lineasCabecera();
++
++    // La energia de ahora (el modo efectivo solo se sabe tras empezarVigilancia; si no, desconocido). No lanza.
++    Energia leerEnergia();
++
++    // Escribe la linea "[energia] ... inicio" y arranca el hilo que cada 2 s mira la energia (y el modo efectivo por
++    // notificacion de Windows) y la pantalla de la ventana, y escribe una linea solo cuando cambian. Una vez; no lanza.
++    void empezarVigilancia();
++
++    // La ventana del juego (HWND), para la pantalla en que esta. La llama el runtime al crearla.
++    void ventanaDelJuego(void *ventana);
++
++    // El bucle de la ventana dice si tiene el foco en cada vuelta; escribe [ventana] solo cuando cambia (la primera
++    // llamada solo lo anota).
++    void focoDeLaVentana(bool foco);
++}
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 8a6f880..885dfbd 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2,6 +2,7 @@
+ #include "ps2_heap_reserve.h"
+ 
+ #include "ps2_log.h"
++#include "ps2_registro.h"
+ #include "ps2_runtime_macros.h"
+ #include "runtime/ps2_ab.h"
+ #include "runtime/ps2_intc_queue.h"
+@@ -894,15 +895,15 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+             const auto now = std::chrono::steady_clock::now();
+             const double seconds = std::chrono::duration<double>(now - s_iopReportStart).count();
+             const double total = static_cast<double>(g_iopGivenCycles + s_iopDropped);
+-            std::fprintf(stderr, "[iop:ritmo] ciclosIOP/s=%.0f deuda=%.1fms descartado=%.0f%%\n",
+-                         static_cast<double>(g_iopGivenCycles) / 8.0 / seconds,
++            std::fprintf(stderr, "[iop:ritmo] t=%.1f ciclosIOP/s=%.0f deuda=%.1fms descartado=%.0f%%\n",
++                         ps2LogSeconds(), static_cast<double>(g_iopGivenCycles) / 8.0 / seconds,
+                          1000.0 * static_cast<double>(g_iopDebtCycles) / static_cast<double>(EeScheduler::kEeClockHz),
+                          total > 0.0 ? 100.0 * static_cast<double>(s_iopDropped) / total : 0.0);
+             const PS2IopHostAdapter::WorkerStats worker = PS2IopTransport::takeIopWorkerStats(&m_runtime);
+             if (worker.handOffs != 0u || worker.waits != 0u)
+             {
+-                std::fprintf(stderr, "[iop:hilo] entregas/s=%.0f esperas/s=%.0f esperaEE=%.2fms/s trabajo=%.1fms/s",
+-                             static_cast<double>(worker.handOffs) / seconds,
++                std::fprintf(stderr, "[iop:hilo] t=%.1f entregas/s=%.0f esperas/s=%.0f esperaEE=%.2fms/s trabajo=%.1fms/s",
++                             ps2LogSeconds(), static_cast<double>(worker.handOffs) / seconds,
+                              static_cast<double>(worker.waits) / seconds,
+                              static_cast<double>(worker.waitNs) / 1e6 / seconds,
+                              static_cast<double>(worker.busyNs) / 1e6 / seconds);
+diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
+index 183b54e..578ee09 100644
+--- a/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_gpu_bridge.cpp
+@@ -2,6 +2,7 @@
+ #include "runtime/gs/gs_cpu_backend.h"
+ #include "runtime/ps2_memory.h"
+ #include "ps2_user_paths.h"
++#include "ps2_registro.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -849,11 +850,11 @@ struct GSGpuBackend::Impl
+         const uint64_t snapshots = take(statSnapshots), l2h = take(statLocalToHost), l2hBytes = take(statLocalToHostBytes);
+         const uint64_t waitNs = take(statWaitNs), pushNs = take(statPushNs);
+         std::fprintf(stderr,
+-                     "[gs:gpu] 10 s: paquetes=%.0f/s %.2f MB/s escaneos=%.1f/s (fusionados %.1f/s, %.3f ms cada uno) "
++                     "[gs:gpu] t=%.1f 10 s: paquetes=%.0f/s %.2f MB/s escaneos=%.1f/s (fusionados %.1f/s, %.3f ms cada uno) "
+                      "fotogramas=%.1f/s (%.3f ms cada uno) | lecturas: "
+                      "ReadVram=%llu (copias de VRAM %llu) SnapshotVram=%llu local->host=%llu (%llu bytes) | "
+                      "hilo GS GPU=%.0f ms (%.1f %%), encolar=%.0f ms, esperas por lecturas=%.0f ms\n",
+-                     static_cast<double>(packets) / seconds, static_cast<double>(bytes) / seconds / 1e6,
++                     ps2LogSeconds(), static_cast<double>(packets) / seconds, static_cast<double>(bytes) / seconds / 1e6,
+                      static_cast<double>(scanouts) / seconds, static_cast<double>(statCoalesced) / seconds,
+                      scanouts != 0u ? static_cast<double>(statScanoutNs) / 1e6 / static_cast<double>(scanouts) : 0.0,
+                      static_cast<double>(frames) / seconds,
+@@ -1778,10 +1779,15 @@ std::unique_ptr<GSGpuBackend> ps2GsCreateRequestedGpuBackend()
+     }
+     const GSGpuQuality wanted = ps2GsGpuQualityFromEnvironment();
+     const GSGpuQuality quality = backend->Quality();
++    // registro-detallado S7: the Vulkan driver of that device, as its vendor writes it (ps2_registro.h).
++    const GSGpuDeviceIdentity device = backend->DeviceIdentity();
++    const std::string driver = ps2x::registro::versionDriverVulkan(device.vendorId, device.driverVersion);
+     std::fprintf(stderr,
+-                 "[gs:gpu] GS por GPU: paraLLEl-GS en %s (%s); supersampling x%u (pedido x%u), alta_resolucion=%u "
+-                 "(pedida %u), texturas_supersampling=%d\n",
+-                 backend->DeviceName().c_str(), dll.string().c_str(), quality.superSampling, wanted.superSampling,
++                 "[gs:gpu] GS por GPU: paraLLEl-GS en %s (%s); driver Vulkan %s %s; supersampling x%u (pedido x%u), "
++                 "alta_resolucion=%u (pedida %u), texturas_supersampling=%d\n",
++                 backend->DeviceName().c_str(), dll.string().c_str(),
++                 ps2x::registro::nombreFabricante(device.vendorId).c_str(), driver.c_str(), quality.superSampling,
++                 wanted.superSampling,
+                  quality.resolution, wanted.resolution, quality.superSampledTextures ? 1 : 0);
+     if (wanted.resolution != 0u && quality.superSampling < 4u)
+         std::fprintf(stderr, "[gs:gpu] alta_resolucion necesita supersampling = 4 o mas: la imagen sale a su "
+diff --git a/ps2xRuntime/src/lib/ps2_cabecera.cpp b/ps2xRuntime/src/lib/ps2_cabecera.cpp
+index ce22383..687d6c6 100644
+--- a/ps2xRuntime/src/lib/ps2_cabecera.cpp
++++ b/ps2xRuntime/src/lib/ps2_cabecera.cpp
+@@ -2,6 +2,7 @@
+ #include "ps2_cabecera.h"
+ 
+ #include "ps2_options.h"
++#include "ps2_registro.h"
+ #include "ps2_vigilante.h"
+ 
+ #include <cstdio>
+@@ -130,6 +131,16 @@ namespace ps2x::cabecera
+                   return "[version] compilacion: " + (identidad.empty() ? std::string("desconocida") : identidad);
+               });
+         linea("sistema", [] { return lineaSistema(leerSistema()); });
++        // registro-detallado S7: la pantalla principal y cada GPU con la version de su driver (tambien con gs = cpu).
++        try
++        {
++            for (const std::string &texto : registro::lineasCabecera())
++                out << texto << '\n';
++        }
++        catch (...)
++        {
++            out << "[cabecera] error (pantalla y gpu)\n";
++        }
+         // Las opciones como las usa el juego: las del archivo, salvo las que fija una variable puesta antes de
+         // applyOptionsFile (lo mismo que muestra el menu, makeOptionsMenuModel).
+         const StartupOptions &inicio = startupOptions();
+diff --git a/ps2xRuntime/src/lib/ps2_registro.cpp b/ps2xRuntime/src/lib/ps2_registro.cpp
+new file mode 100644
+index 0000000..f483c4d
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_registro.cpp
+@@ -0,0 +1,231 @@
++// Registro detallado (odd/tasks/registro-detallado.md T1; ps2_registro.h): el reloj del registro, la rotacion de las
++// partidas y el formato de las lineas nuevas. Lo que se lee de Windows esta en ps2_registro_win.cpp.
++#include "ps2_registro.h"
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <system_error>
++
++namespace
++{
++    // Al iniciarse el runtime (antes de main): "segundos desde el arranque".
++    const std::chrono::steady_clock::time_point g_inicioRegistro = std::chrono::steady_clock::now();
++}
++
++double ps2LogSeconds()
++{
++    return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_inicioRegistro).count();
++}
++
++namespace ps2x::registro
++{
++    namespace
++    {
++        std::string hora(double segundos)
++        {
++            char texto[32] = {};
++            std::snprintf(texto, sizeof(texto), "t=%.1f", segundos);
++            return texto;
++        }
++
++        // Un valor sin espacios (vacio: el texto de desconocido).
++        std::string valor(const std::string &texto, const char *desconocido)
++        {
++            return texto.empty() ? std::string(desconocido) : texto;
++        }
++
++        // Un nombre (plan, GPU) siempre entre comillas, sin comillas dentro; vacio: el texto de desconocido.
++        std::string citado(std::string texto, const char *desconocido)
++        {
++            if (texto.empty())
++                return desconocido;
++            for (char &c : texto)
++                c = c == '"' ? '\'' : c;
++            return "\"" + texto + "\"";
++        }
++
++        std::string nombreDeLista(int indice, const char *const *nombres, int cuantos)
++        {
++            if (indice < 0)
++                return "desconocido";
++            if (indice >= cuantos)
++                return "desconocido-" + std::to_string(indice);
++            return nombres[indice];
++        }
++
++        void anadir(std::string &lista, const char *que)
++        {
++            if (!lista.empty())
++                lista += ',';
++            lista += que;
++        }
++    }
++
++    std::vector<std::filesystem::path> nombresDeRegistros(const std::filesystem::path &directorio,
++                                                          const std::string &nombre)
++    {
++        std::vector<std::filesystem::path> nombres;
++        nombres.push_back(directorio / (nombre + ".log"));
++        nombres.push_back(directorio / (nombre + ".anterior.log"));
++        for (unsigned i = 2u; i < kPartidasGuardadas; ++i)
++            nombres.push_back(directorio / (nombre + ".anterior-" + std::to_string(i) + ".log"));
++        return nombres;
++    }
++
++    void rotarRegistros(const std::filesystem::path &directorio, const std::string &nombre)
++    {
++        try
++        {
++            const std::vector<std::filesystem::path> nombres = nombresDeRegistros(directorio, nombre);
++            // De la mas vieja a la actual: cada una pasa al nombre siguiente (rename sustituye al que habia).
++            for (size_t i = nombres.size() - 1u; i > 0u; --i)
++            {
++                std::error_code error;
++                if (std::filesystem::exists(nombres[i - 1u], error))
++                    std::filesystem::rename(nombres[i - 1u], nombres[i], error);
++            }
++        }
++        catch (...)
++        {
++        }
++    }
++
++    std::string nombreModoEnergia(int modo)
++    {
++        static const char *const nombres[] = {"ahorro-bateria", "mejor-bateria", "equilibrado", "rendimiento",
++                                              "maximo-rendimiento", "modo-juego", "realidad-mixta"};
++        return nombreDeLista(modo, nombres, static_cast<int>(sizeof(nombres) / sizeof(nombres[0])));
++    }
++
++    std::string nombreAumentoCpu(int valor)
++    {
++        static const char *const nombres[] = {"desactivado", "activado", "agresivo", "eficiente", "eficiente-agresivo",
++                                              "agresivo-garantizado", "eficiente-agresivo-garantizado"};
++        return nombreDeLista(valor, nombres, static_cast<int>(sizeof(nombres) / sizeof(nombres[0])));
++    }
++
++    std::string cambiosDeEnergia(const Energia &antes, const Energia &ahora)
++    {
++        std::string cambios;
++        if (antes.modo != ahora.modo)
++            anadir(cambios, "modo");
++        if (antes.plan != ahora.plan || antes.planGuid != ahora.planGuid)
++            anadir(cambios, "plan");
++        if (antes.aumentoCpu != ahora.aumentoCpu)
++            anadir(cambios, "aumento_cpu");
++        if (antes.corriente != ahora.corriente)
++            anadir(cambios, "corriente");
++        const bool sabidaAntes = antes.bateria >= 0;
++        const bool sabidaAhora = ahora.bateria >= 0;
++        if (sabidaAntes != sabidaAhora || (sabidaAhora && std::abs(ahora.bateria - antes.bateria) >= 5))
++            anadir(cambios, "bateria");
++        return cambios;
++    }
++
++    std::string lineaEnergia(double segundos, const std::string &que, const Energia &e)
++    {
++        std::string linea = "[energia] " + hora(segundos) + " " + que;
++        linea += " modo=" + nombreModoEnergia(e.modo);
++        linea += " plan=" + citado(e.plan, "desconocido");
++        linea += " plan_guid=" + valor(e.planGuid, "desconocido");
++        linea += " aumento_cpu=" + nombreAumentoCpu(e.aumentoCpu);
++        linea += std::string(" corriente=") +
++                 (e.corriente == 1 ? "enchufado" : e.corriente == 0 ? "bateria" : "desconocida");
++        linea += " bateria=" + (e.bateria >= 0 ? std::to_string(e.bateria) + "%" : std::string("no"));
++        return linea;
++    }
++
++    std::string lineaFoco(double segundos, bool foco)
++    {
++        return "[ventana] " + hora(segundos) + (foco ? " foco recuperado" : " foco perdido");
++    }
++
++    std::string lineaPantalla(double segundos, const char *donde, const Pantalla &p)
++    {
++        std::string linea = "[pantalla] ";
++        if (segundos >= 0.0)
++            linea += hora(segundos) + " ";
++        linea += donde;
++        if (p.ancho == 0u || p.alto == 0u)
++            return linea + " desconocida";
++        linea += " " + std::to_string(p.ancho) + "x" + std::to_string(p.alto);
++        linea += p.hz != 0u ? " " + std::to_string(p.hz) + "Hz" : std::string(" ?Hz");
++        return linea;
++    }
++
++    std::string nombreFabricante(uint32_t fabricante)
++    {
++        switch (fabricante)
++        {
++        case 0x1002u:
++        case 0x1022u:
++            return "AMD";
++        case 0x10DEu:
++            return "NVIDIA";
++        case 0x8086u:
++            return "Intel";
++        case 0x1414u:
++            return "Microsoft";
++        case 0x5143u:
++            return "Qualcomm";
++        case 0x106Bu:
++            return "Apple";
++        case 0x13B5u:
++            return "ARM";
++        default:
++        {
++            char texto[16] = {};
++            std::snprintf(texto, sizeof(texto), "0x%04X", fabricante);
++            return texto;
++        }
++        }
++    }
++
++    std::string versionDriverVulkan(uint32_t fabricante, uint32_t version)
++    {
++        if (version == 0u)
++            return "desconocido";
++        char texto[48] = {};
++        if (fabricante == 0x10DEu)
++            std::snprintf(texto, sizeof(texto), "%u.%02u", version >> 22, (version >> 14) & 0xFFu);
++#if defined(_WIN32)
++        else if (fabricante == 0x8086u)
++            std::snprintf(texto, sizeof(texto), "%u.%u", version >> 14, version & 0x3FFFu);
++#endif
++        else
++            std::snprintf(texto, sizeof(texto), "%u.%u.%u", version >> 22, (version >> 12) & 0x3FFu, version & 0xFFFu);
++        return texto;
++    }
++
++    std::string versionDriverWindows(uint64_t version)
++    {
++        if (version == 0u)
++            return "desconocido";
++        char texto[48] = {};
++        std::snprintf(texto, sizeof(texto), "%u.%u.%u.%u", static_cast<unsigned>((version >> 48) & 0xFFFFu),
++                      static_cast<unsigned>((version >> 32) & 0xFFFFu), static_cast<unsigned>((version >> 16) & 0xFFFFu),
++                      static_cast<unsigned>(version & 0xFFFFu));
++        return texto;
++    }
++
++    std::string lineaGpu(unsigned adaptador, const Gpu &gpu)
++    {
++        std::string linea = "[gpu] adaptador=" + std::to_string(adaptador);
++        linea += " nombre=" + citado(gpu.nombre, "desconocido");
++        linea += " fabricante=" + nombreFabricante(gpu.fabricante);
++        linea += " driver=" + versionDriverWindows(gpu.driver);
++        if (gpu.fabricante == 0x10DEu && gpu.driver != 0u)
++        {
++            // NVIDIA: la version que ensena NVIDIA son las 5 ultimas cifras de las dos ultimas partes (16.2124 -> 621.24).
++            const unsigned cifras = static_cast<unsigned>((((gpu.driver >> 16) & 0xFFFFu) * 10000u + (gpu.driver & 0xFFFFu)) %
++                                                          100000u);
++            char texto[32] = {};
++            std::snprintf(texto, sizeof(texto), " nvidia=%u.%02u", cifras / 100u, cifras % 100u);
++            linea += texto;
++        }
++        if (gpu.memoriaBytes != 0u)
++            linea += " memoria=" + std::to_string(gpu.memoriaBytes >> 20) + "MB";
++        return linea;
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_registro_win.cpp b/ps2xRuntime/src/lib/ps2_registro_win.cpp
+new file mode 100644
+index 0000000..84bb46c
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_registro_win.cpp
+@@ -0,0 +1,347 @@
++// Registro detallado (odd/tasks/registro-detallado.md T1; ps2_registro.h): lo que se lee de Windows. La pantalla y las
++// GPU para la cabecera (S7), la energia y la pantalla de la ventana en un hilo propio que mira cada 2 s y escribe solo
++// cuando algo cambia (S5, S7), y el foco de la ventana que le dice el bucle de la ventana (S6). Nada de esto toca el
++// hilo del juego. Ninguna linea lleva rutas ni nombres del usuario o del equipo (S10): los nombres de dispositivo de
++// Windows (\\.\DISPLAY1) tampoco salen.
++#include "ps2_registro.h"
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdio>
++#include <iostream>
++#include <mutex>
++#include <thread>
++
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <dxgi.h>
++#include <powrprof.h>
++#endif
++
++namespace ps2x::registro
++{
++    namespace
++    {
++        // Una linea entera de una vez (otros hilos tambien escriben en el registro).
++        void escribirLinea(const std::string &linea)
++        {
++            std::cout << (linea + "\n") << std::flush;
++        }
++
++        bool g_focoVisto = false; // solo el hilo de la ventana
++        bool g_foco = true;
++    }
++
++    void focoDeLaVentana(bool foco)
++    {
++        if (g_focoVisto && foco == g_foco)
++            return;
++        if (g_focoVisto)
++            escribirLinea(lineaFoco(ps2LogSeconds(), foco));
++        g_focoVisto = true;
++        g_foco = foco;
++    }
++
++#if defined(_WIN32)
++    namespace
++    {
++        std::string aUtf8(const wchar_t *texto)
++        {
++            if (texto == nullptr || *texto == L'\0')
++                return {};
++            const int n = WideCharToMultiByte(CP_UTF8, 0, texto, -1, nullptr, 0, nullptr, nullptr);
++            if (n <= 1)
++                return {};
++            std::string utf8(static_cast<size_t>(n), '\0');
++            WideCharToMultiByte(CP_UTF8, 0, texto, -1, utf8.data(), n, nullptr, nullptr);
++            utf8.resize(static_cast<size_t>(n - 1));
++            return utf8;
++        }
++
++        Pantalla leerPantalla(HMONITOR monitor)
++        {
++            Pantalla p;
++            MONITORINFOEXW info{};
++            info.cbSize = sizeof(info);
++            if (monitor == nullptr || !GetMonitorInfoW(monitor, &info))
++                return p;
++            DEVMODEW modo{};
++            modo.dmSize = sizeof(modo);
++            if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &modo))
++            {
++                p.ancho = modo.dmPelsWidth;
++                p.alto = modo.dmPelsHeight;
++                p.hz = modo.dmDisplayFrequency > 1u ? modo.dmDisplayFrequency : 0u; // 0 y 1: el de por defecto
++            }
++            else
++            {
++                p.ancho = static_cast<unsigned>(info.rcMonitor.right - info.rcMonitor.left);
++                p.alto = static_cast<unsigned>(info.rcMonitor.bottom - info.rcMonitor.top);
++            }
++            return p;
++        }
++
++        bool mismaPantalla(const Pantalla &a, const Pantalla &b)
++        {
++            return a.ancho == b.ancho && a.alto == b.alto && a.hz == b.hz;
++        }
++
++        // Los adaptadores de DXGI (sin cargar nada de Direct3D): nombre, fabricante, version del driver de Windows y
++        // memoria propia. Sin el adaptador de software (Microsoft Basic Render Driver).
++        std::vector<Gpu> leerGpus()
++        {
++            std::vector<Gpu> gpus;
++            const HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
++            if (dxgi == nullptr)
++                return gpus;
++            using CrearFn = HRESULT(WINAPI *)(REFIID, void **);
++            const auto crear = reinterpret_cast<CrearFn>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
++            IDXGIFactory1 *fabrica = nullptr;
++            if (crear != nullptr && SUCCEEDED(crear(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&fabrica))) &&
++                fabrica != nullptr)
++            {
++                IDXGIAdapter1 *adaptador = nullptr;
++                for (UINT i = 0u; i < 8u && fabrica->EnumAdapters1(i, &adaptador) != DXGI_ERROR_NOT_FOUND; ++i)
++                {
++                    if (adaptador == nullptr)
++                        continue;
++                    DXGI_ADAPTER_DESC1 desc{};
++                    if (SUCCEEDED(adaptador->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u &&
++                        desc.VendorId != 0x1414u)
++                    {
++                        Gpu gpu;
++                        gpu.nombre = aUtf8(desc.Description);
++                        gpu.fabricante = desc.VendorId;
++                        gpu.memoriaBytes = desc.DedicatedVideoMemory;
++                        LARGE_INTEGER umd{};
++                        if (SUCCEEDED(adaptador->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
++                            gpu.driver = static_cast<uint64_t>(umd.QuadPart);
++                        // La misma GPU puede salir varias veces (una por cada salida o pantalla virtual): una linea.
++                        bool repetida = false;
++                        for (const Gpu &otra : gpus)
++                            repetida = repetida || (otra.nombre == gpu.nombre && otra.fabricante == gpu.fabricante &&
++                                                    otra.driver == gpu.driver && otra.memoriaBytes == gpu.memoriaBytes);
++                        if (!repetida)
++                            gpus.push_back(gpu);
++                    }
++                    adaptador->Release();
++                    adaptador = nullptr;
++                }
++                fabrica->Release();
++            }
++            FreeLibrary(dxgi);
++            return gpus;
++        }
++
++        // ---- Energia ----
++        // Sin depender de la version del SDK ni de la de Windows (Windows 10 1809+): por GetProcAddress.
++        constexpr ULONG kModoEfectivoV1 = 1u;
++        constexpr ULONG kModoEfectivoV2 = 2u; // con modo juego y realidad mixta
++        using ModoCallback = void(WINAPI *)(int modo, void *contexto);
++        using RegistrarModoFn = HRESULT(WINAPI *)(ULONG version, ModoCallback callback, void *contexto, void **handle);
++
++        // GUID_PROCESSOR_SETTINGS_SUBGROUP y GUID_PROCESSOR_PERF_BOOST_MODE (winnt.h), aqui para no depender de INITGUID.
++        constexpr GUID kSubgrupoProcesador = {0x54533251u, 0x82beu, 0x4824u, {0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00}};
++        constexpr GUID kAumentoCpu = {0xbe337238u, 0x0d82u, 0x4146u, {0xa9, 0x60, 0x4f, 0x37, 0x49, 0xd4, 0x70, 0xc7}};
++
++        std::atomic<int> g_modoEfectivo{-1};
++        std::atomic<HWND> g_ventana{nullptr};
++        // Sin destructor: el hilo de la vigilancia sigue esperando en ellos mientras el programa sale.
++        std::mutex &modoMutex()
++        {
++            static std::mutex *m = new std::mutex;
++            return *m;
++        }
++        std::condition_variable &modoCambio()
++        {
++            static std::condition_variable *c = new std::condition_variable;
++            return *c;
++        }
++
++        void WINAPI alCambiarModo(int modo, void *)
++        {
++            g_modoEfectivo.store(modo, std::memory_order_relaxed);
++            modoCambio().notify_all(); // el hilo de la vigilancia lo escribe enseguida
++        }
++
++        std::string guidATexto(const GUID &g)
++        {
++            char texto[40] = {};
++            std::snprintf(texto, sizeof(texto), "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
++                          static_cast<unsigned long>(g.Data1), g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2],
++                          g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
++            return texto;
++        }
++
++        Energia leerEnergiaSinCapturar()
++        {
++            Energia e;
++            e.modo = g_modoEfectivo.load(std::memory_order_relaxed);
++            SYSTEM_POWER_STATUS estado{};
++            if (GetSystemPowerStatus(&estado))
++            {
++                e.corriente = estado.ACLineStatus == 1u ? 1 : estado.ACLineStatus == 0u ? 0 : -1;
++                const bool sinBateria = (estado.BatteryFlag & 128u) != 0u || estado.BatteryFlag == 255u;
++                e.bateria = !sinBateria && estado.BatteryLifePercent <= 100u ? static_cast<int>(estado.BatteryLifePercent)
++                                                                             : -1;
++            }
++            GUID *activo = nullptr;
++            if (PowerGetActiveScheme(nullptr, &activo) == ERROR_SUCCESS && activo != nullptr)
++            {
++                e.planGuid = guidATexto(*activo);
++                DWORD tam = 0u;
++                if (PowerReadFriendlyName(nullptr, activo, nullptr, nullptr, nullptr, &tam) == ERROR_SUCCESS && tam > 0u)
++                {
++                    std::vector<wchar_t> texto(tam / sizeof(wchar_t) + 1u, L'\0');
++                    if (PowerReadFriendlyName(nullptr, activo, nullptr, nullptr, reinterpret_cast<UCHAR *>(texto.data()),
++                                              &tam) == ERROR_SUCCESS)
++                        e.plan = aUtf8(texto.data());
++                }
++                DWORD valor = 0u;
++                const DWORD leido = e.corriente == 0
++                                        ? PowerReadDCValueIndex(nullptr, activo, &kSubgrupoProcesador, &kAumentoCpu, &valor)
++                                        : PowerReadACValueIndex(nullptr, activo, &kSubgrupoProcesador, &kAumentoCpu, &valor);
++                if (leido == ERROR_SUCCESS)
++                    e.aumentoCpu = static_cast<int>(valor);
++                LocalFree(activo);
++            }
++            return e;
++        }
++
++        void vigilar(Energia escrita)
++        {
++            Pantalla pantalla;
++            bool pantallaEscrita = false;
++            for (;;)
++            {
++                {
++                    // Cada 2 s, o antes si Windows avisa de un modo nuevo.
++                    std::unique_lock<std::mutex> lock(modoMutex());
++                    const int modo = escrita.modo;
++                    modoCambio().wait_for(lock, std::chrono::seconds(2), [modo]
++                                          { return g_modoEfectivo.load(std::memory_order_relaxed) != modo; });
++                }
++                try
++                {
++                    const Energia ahora = leerEnergiaSinCapturar();
++                    const std::string cambios = cambiosDeEnergia(escrita, ahora);
++                    if (!cambios.empty())
++                    {
++                        escribirLinea(lineaEnergia(ps2LogSeconds(), "cambio=" + cambios, ahora));
++                        escrita = ahora;
++                    }
++                    if (const HWND ventana = g_ventana.load(std::memory_order_relaxed); ventana != nullptr)
++                    {
++                        const Pantalla vista = leerPantalla(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST));
++                        if (vista.ancho != 0u && (!pantallaEscrita || !mismaPantalla(vista, pantalla)))
++                        {
++                            escribirLinea(lineaPantalla(ps2LogSeconds(), "ventana", vista));
++                            pantalla = vista;
++                            pantallaEscrita = true;
++                        }
++                    }
++                }
++                catch (...)
++                {
++                }
++            }
++        }
++    }
++
++    std::vector<std::string> lineasCabecera()
++    {
++        std::vector<std::string> lineas;
++        try
++        {
++            const POINT origen{0, 0};
++            lineas.push_back(lineaPantalla(-1.0, "principal", leerPantalla(MonitorFromPoint(origen, MONITOR_DEFAULTTOPRIMARY))));
++            const std::vector<Gpu> gpus = leerGpus();
++            for (size_t i = 0; i < gpus.size(); ++i)
++                lineas.push_back(lineaGpu(static_cast<unsigned>(i), gpus[i]));
++            if (gpus.empty())
++                lineas.push_back("[gpu] desconocida");
++        }
++        catch (...)
++        {
++        }
++        return lineas;
++    }
++
++    void empezarVigilancia()
++    {
++        static std::once_flag s_una;
++        std::call_once(s_una, []
++                       {
++                           try
++                           {
++                               if (const HMODULE powrprof = LoadLibraryW(L"powrprof.dll"); powrprof != nullptr)
++                               {
++                                   const auto registrar = reinterpret_cast<RegistrarModoFn>(
++                                       GetProcAddress(powrprof, "PowerRegisterForEffectivePowerModeNotifications"));
++                                   void *registro = nullptr;
++                                   if (registrar != nullptr &&
++                                       FAILED(registrar(kModoEfectivoV2, &alCambiarModo, nullptr, &registro)))
++                                       registrar(kModoEfectivoV1, &alCambiarModo, nullptr, &registro);
++                                   // Windows da el modo de ahora enseguida tras registrarse (desde otro hilo).
++                                   if (registrar != nullptr)
++                                   {
++                                       std::unique_lock<std::mutex> lock(modoMutex());
++                                       modoCambio().wait_for(lock, std::chrono::milliseconds(300), []
++                                                             { return g_modoEfectivo.load(std::memory_order_relaxed) >= 0; });
++                                   }
++                                   // powrprof.dll queda cargada (la notificacion sigue registrada hasta salir).
++                               }
++                               const Energia inicio = leerEnergiaSinCapturar();
++                               escribirLinea(lineaEnergia(ps2LogSeconds(), "inicio", inicio));
++                               std::thread hilo(vigilar, inicio);
++                               hilo.detach();
++                           }
++                           catch (...)
++                           {
++                           }
++                       });
++    }
++
++    Energia leerEnergia()
++    {
++        try
++        {
++            return leerEnergiaSinCapturar();
++        }
++        catch (...)
++        {
++            return {};
++        }
++    }
++
++    void ventanaDelJuego(void *ventana)
++    {
++        g_ventana.store(static_cast<HWND>(ventana), std::memory_order_relaxed);
++    }
++#else
++    std::vector<std::string> lineasCabecera()
++    {
++        return {};
++    }
++
++    Energia leerEnergia()
++    {
++        return {};
++    }
++
++    void empezarVigilancia()
++    {
++    }
++
++    void ventanaDelJuego(void *)
++    {
++    }
++#endif
++}
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 80d6acd..880e6a2 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -28,6 +28,7 @@
+ #include "ps2_replay_scrub.h"
+ #include "ps2_netplay.h"
+ #include "ps2_vigilante.h"
++#include "ps2_registro.h"
+ #include "ps2_salida.h"
+ #include "ps2_fallo.h"
+ #include "ps2_audio_sistema.h"
+@@ -1946,8 +1947,9 @@ void ps2SetVif1AsyncAllowed(bool allowed)
+         return;
+     Ps2AsyncWorker *const worker = runtime->memory().m_asyncWorker;
+     const uint64_t posted = worker->posted();
+-    std::printf("[vif1:asinc] activo=%d trabajos/s=%.0f ocupado=%.1f%% esperaEE=%.1f%% esperas/s=%.0f motivos=%s\n",
+-                runtime->memory().asyncNow() ? 1 : 0, static_cast<double>(posted - s_postedBefore) / seconds,
++    std::printf("[vif1:asinc] t=%.1f activo=%d trabajos/s=%.0f ocupado=%.1f%% esperaEE=%.1f%% esperas/s=%.0f motivos=%s\n",
++                ps2LogSeconds(), runtime->memory().asyncNow() ? 1 : 0,
++                static_cast<double>(posted - s_postedBefore) / seconds,
+                 100.0 * static_cast<double>(worker->takeBusyNs()) / (seconds * 1e9),
+                 100.0 * static_cast<double>(worker->takeWaitNs()) / (seconds * 1e9),
+                 static_cast<double>(worker->takeWaits()) / seconds, worker->takeWaitReport().c_str());
+@@ -2111,6 +2113,7 @@ bool PS2Runtime::initialize(const char *title)
+ #if defined(_WIN32)
+         // Vigilante T3: minimized or being dragged, the window's loop stops on purpose (ps2_vigilante.h).
+         ps2x::vigilante::ventanaDelJuego(GetWindowHandle());
++        ps2x::registro::ventanaDelJuego(GetWindowHandle()); // registro-detallado S7: the display it is on
+         if (backgroundWindow)
+         {
+             ps2xSetWindowPos(GetWindowHandle(), reinterpret_cast<void *>(1) /* HWND_BOTTOM */, -4000, 0, 0, 0,
+@@ -4345,6 +4348,8 @@ void PS2Runtime::run()
+     {
+         // Vigilante T2: the window's heartbeat (one relaxed add per loop; ps2_vigilante.h).
+         ps2x::vigilante::latidoVentana().fetch_add(1u, std::memory_order_relaxed);
++        // registro-detallado S6: "[ventana] t=.. foco perdido/recuperado" when it changes (raylib's flag, no call).
++        ps2x::registro::focoDeLaVentana(IsWindowFocused());
+         DumpEeStateOnStall(*this); // Patch 0234
+         if (testStallStart >= 0.0 &&
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - loopStart).count() >= testStallStart)
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 9a10149..e71f1fc 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1,4 +1,5 @@
+ #include "runtime/ps2_vu1.h"
++#include "ps2_registro.h"
+ #include "runtime/gs/ps2_gif_arbiter.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/ps2_memory.h"
+@@ -4377,9 +4378,9 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+             const BlockStats &bloques = s_blockEngines[1].stats;
+             const uint64_t paresBloques = bloques.pairs - s_bloquesAntes.pairs;
+             std::fprintf(stderr,
+-                         "[vu1:ritmo] pares/s=%.0f ns/par=%.1f ocupado=%.0f%% bloques=%.0f%% esquemas=%zu(+%llu, "
++                         "[vu1:ritmo] t=%.1f pares/s=%.0f ns/par=%.1f ocupado=%.0f%% bloques=%.0f%% esquemas=%zu(+%llu, "
+                          "variantes +%llu) estados=%zu esperasXgkick=%llu vueltas=%llu pares/bloque=%.1f jit=%.0f%% (%zu KB)\n",
+-                         s_ritmoPares / segundos,
++                         ps2LogSeconds(), s_ritmoPares / segundos,
+                          s_ritmoPares != 0u ? 1e9 * ocupado / static_cast<double>(s_ritmoPares) : 0.0,
+                          100.0 * ocupado / segundos,
+                          s_ritmoPares != 0u ? 100.0 * static_cast<double>(paresBloques) / static_cast<double>(s_ritmoPares) : 0.0,
+diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
+index 951677e..c0c8f40 100644
+--- a/ps2xRuntime/src/main.cpp
++++ b/ps2xRuntime/src/main.cpp
+@@ -10,6 +10,7 @@
+ #include "ps2_vigilante.h"
+ #include "ps2_salida.h"
+ #include "ps2_cabecera.h"
++#include "ps2_registro.h"
+ #include "ps2_fallo.h"
+ #include "runtime/gs/gs_gpu_bridge.h" // ps2GsGpuSavePipelineCacheAtExit (fase 5 T8)
+ #include "runtime/ps2_ab.h" // g_ps2DisplayFlips: latido "pantalla" del vigilante (fallos-con-log L14)
+@@ -218,7 +219,8 @@ namespace
+     std::filesystem::path getExecutablePath();
+ 
+     // A player starts the .exe by hand, so its output goes to a console window nobody keeps: write it to
+-    // <directory>\<exe name>.log instead (the previous run is kept as <exe name>.anterior.log). Runs whose output is
++    // <directory>\<exe name>.log instead (registro-detallado S8: the 4 runs before it are kept as <exe name>.anterior.log,
++    // .anterior-2.log, .anterior-3.log and .anterior-4.log; ps2_registro.h). Runs whose output is
+     // already redirected (the test scripts) are left alone, unless RecompLauncher started the game
+     // (RECOMPLAUNCHER_VERSION; its crash reports carry the log); PS2X_LOG=0 (registro = 0 in settings.ini) keeps the
+     // console (ps2x::shouldWriteLogFile). Fase 5 (T15): the netplay guest writes <exe name>-invitado.log (logName), so a host on the same PC
+@@ -236,8 +238,7 @@ namespace
+         std::error_code error;
+         std::filesystem::create_directories(directory, error);
+         const std::filesystem::path log = directory / (logName + ".log");
+-        if (std::filesystem::exists(log, error))
+-            std::filesystem::rename(log, directory / (logName + ".anterior.log"), error);
++        ps2x::registro::rotarRegistros(directory, logName);
+         std::cout << "[registro] " << ps2x::pathForLog(log) << std::endl;
+         // lanzamiento-1.1.4 S2: a copy of this output, for the short summary (ps2_salida.h, aLaConsola).
+         ps2x::salida::guardarConsola();
+@@ -255,6 +256,8 @@ namespace
+         std::cout << cabecera.str();
+         std::cout.flush();
+         ps2x::salida::aLaConsola(cabecera.str());
++        // registro-detallado S5, S7: the power state now and a line each time it changes, and the window's display.
++        ps2x::registro::empezarVigilancia();
+ #else
+         (void)executable;
+         (void)directory;
+diff --git a/ps2xTest/CMakeLists.txt b/ps2xTest/CMakeLists.txt
+index 34b9dd2..6b63306 100644
+--- a/ps2xTest/CMakeLists.txt
++++ b/ps2xTest/CMakeLists.txt
+@@ -51,6 +51,7 @@ add_library(ps2_test_lib STATIC
+     src/ps2_vigilante_tests.cpp
+     src/ps2_salida_tests.cpp
+     src/ps2_cabecera_tests.cpp
++    src/ps2_registro_tests.cpp
+     src/ps2_fallo_tests.cpp
+     src/ps2_lua_traza_tests.cpp
+     src/ps2_f1_panoramica_tests.cpp
+diff --git a/ps2xTest/src/main.cpp b/ps2xTest/src/main.cpp
+index 2c3fd80..21e3f5d 100644
+--- a/ps2xTest/src/main.cpp
++++ b/ps2xTest/src/main.cpp
+@@ -32,6 +32,7 @@ void register_ps2_game_graphics_tests();
+ void register_ps2_vigilante_tests();
+ void register_ps2_salida_tests();
+ void register_ps2_cabecera_tests();
++void register_ps2_registro_tests();
+ void register_ps2_fallo_tests();
+ void register_ps2_lua_traza_tests();
+ void register_ps2_f1_panoramica_tests();
+@@ -77,6 +78,7 @@ int main()
+     register_ps2_vigilante_tests();
+     register_ps2_salida_tests();
+     register_ps2_cabecera_tests();
++    register_ps2_registro_tests();
+     register_ps2_fallo_tests();
+     register_ps2_lua_traza_tests();
+     register_ps2_f1_panoramica_tests();
+diff --git a/ps2xTest/src/ps2_cabecera_tests.cpp b/ps2xTest/src/ps2_cabecera_tests.cpp
+index a950db2..2c1da0c 100644
+--- a/ps2xTest/src/ps2_cabecera_tests.cpp
++++ b/ps2xTest/src/ps2_cabecera_tests.cpp
+@@ -135,6 +135,9 @@ void register_ps2_cabecera_tests()
+             t.IsTrue(startsWith(text, std::string("[version] ") + ps2x::cabecera::versionPaquete() + " git="), text);
+             t.IsTrue(contains(text, "\n[version] compilacion: ps2x_tests.exe fecha_pe="), text);
+             t.IsTrue(contains(text, "\n[sistema] windows=10."), text);
++            // registro-detallado S7: the display and the GPU with its driver, also with the GS on the CPU.
++            t.IsTrue(contains(text, "\n[pantalla] principal "), text);
++            t.IsTrue(contains(text, "\n[gpu] "), text);
+             t.IsTrue(!contains(text, "[cabecera] error"), text);
+         });
+ #endif
+diff --git a/ps2xTest/src/ps2_registro_tests.cpp b/ps2xTest/src/ps2_registro_tests.cpp
+new file mode 100644
+index 0000000..dc1bfae
+--- /dev/null
++++ b/ps2xTest/src/ps2_registro_tests.cpp
+@@ -0,0 +1,299 @@
++#include "MiniTest.h"
++#include "ps2_registro.h"
++
++#include <chrono>
++#include <filesystem>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++
++// odd/tasks/registro-detallado.md T1 (S2, S5-S8, S10): what F1-05.log tells besides its header.
++namespace
++{
++    namespace fs = std::filesystem;
++    using ps2x::registro::Energia;
++
++    struct TempDir
++    {
++        fs::path path;
++        TempDir()
++        {
++            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
++            path = fs::temp_directory_path() / ("ps2x-registro-" + std::to_string(stamp));
++            fs::create_directories(path);
++        }
++        ~TempDir()
++        {
++            std::error_code error;
++            fs::remove_all(path, error);
++        }
++    };
++
++    void writeText(const fs::path &path, const std::string &text)
++    {
++        std::ofstream out(path, std::ios::binary);
++        out << text;
++    }
++
++    std::string readText(const fs::path &path)
++    {
++        std::ifstream in(path, std::ios::binary);
++        std::stringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++
++    Energia energiaBase()
++    {
++        Energia e;
++        e.modo = 2;
++        e.plan = "Equilibrado";
++        e.planGuid = "381b4222-f694-41f0-9685-ff5bb260df2e";
++        e.aumentoCpu = 2;
++        e.corriente = 0;
++        e.bateria = 80;
++        return e;
++    }
++}
++
++void register_ps2_registro_tests()
++{
++    MiniTest::Case("Registro", [](TestCase &tc)
++    {
++        tc.Run("S8: five log names, current first, .anterior.log kept as the previous one", [](TestCase &t)
++        {
++            const std::vector<fs::path> names = ps2x::registro::nombresDeRegistros(fs::path("logs"), "F1-05");
++            t.Equals(names.size(), size_t{5u}, "five runs");
++            if (names.size() != 5u)
++                return;
++            t.Equals(names[0].filename().string(), std::string("F1-05.log"), "current");
++            t.Equals(names[1].filename().string(), std::string("F1-05.anterior.log"), "previous");
++            t.Equals(names[2].filename().string(), std::string("F1-05.anterior-2.log"), "2 back");
++            t.Equals(names[3].filename().string(), std::string("F1-05.anterior-3.log"), "3 back");
++            t.Equals(names[4].filename().string(), std::string("F1-05.anterior-4.log"), "4 back (oldest)");
++            t.Equals(names[0].parent_path().string(), std::string("logs"), "in the given folder");
++        });
++
++        tc.Run("S8: rotating shifts every log one name back and drops the oldest", [](TestCase &t)
++        {
++            TempDir dir;
++            const std::vector<fs::path> names = ps2x::registro::nombresDeRegistros(dir.path, "F1-05");
++            if (names.size() != 5u)
++            {
++                t.IsTrue(false, "five names");
++                return;
++            }
++            for (size_t i = 0; i < names.size(); ++i)
++                writeText(names[i], "run " + std::to_string(i) + "\n");
++            writeText(dir.path / "F1-05-invitado.log", "guest\n");
++            ps2x::registro::rotarRegistros(dir.path, "F1-05");
++            t.IsFalse(fs::exists(names[0]), "the current name is free");
++            t.Equals(readText(names[1]), std::string("run 0\n"), "current -> anterior");
++            t.Equals(readText(names[2]), std::string("run 1\n"), "anterior -> anterior-2");
++            t.Equals(readText(names[3]), std::string("run 2\n"), "anterior-2 -> anterior-3");
++            t.Equals(readText(names[4]), std::string("run 3\n"), "anterior-3 -> anterior-4; the oldest is gone");
++            t.Equals(readText(dir.path / "F1-05-invitado.log"), std::string("guest\n"), "other names untouched");
++        });
++
++        tc.Run("S8: rotating with gaps keeps every run (first start, and only two from older versions)", [](TestCase &t)
++        {
++            TempDir dir;
++            const std::vector<fs::path> names = ps2x::registro::nombresDeRegistros(dir.path, "F1-05");
++            if (names.size() != 5u)
++            {
++                t.IsTrue(false, "five names");
++                return;
++            }
++            ps2x::registro::rotarRegistros(dir.path, "F1-05"); // empty folder: nothing to do, no throw
++            t.IsFalse(fs::exists(names[1]), "nothing created");
++            writeText(names[0], "now\n");
++            writeText(names[1], "before\n");
++            ps2x::registro::rotarRegistros(dir.path, "F1-05");
++            t.IsFalse(fs::exists(names[0]), "current free");
++            t.Equals(readText(names[1]), std::string("now\n"), "current -> anterior");
++            t.Equals(readText(names[2]), std::string("before\n"), "anterior -> anterior-2");
++            t.IsFalse(fs::exists(names[3]), "nothing in anterior-3");
++            ps2x::registro::rotarRegistros(dir.path, "F1-05-nada"); // other name in a folder without its logs
++            t.Equals(readText(names[1]), std::string("now\n"), "other name rotates nothing of these");
++        });
++
++        tc.Run("S5: Windows effective power mode names", [](TestCase &t)
++        {
++            t.Equals(ps2x::registro::nombreModoEnergia(0), std::string("ahorro-bateria"), "BatterySaver");
++            t.Equals(ps2x::registro::nombreModoEnergia(1), std::string("mejor-bateria"), "BetterBattery");
++            t.Equals(ps2x::registro::nombreModoEnergia(2), std::string("equilibrado"), "Balanced");
++            t.Equals(ps2x::registro::nombreModoEnergia(3), std::string("rendimiento"), "HighPerformance");
++            t.Equals(ps2x::registro::nombreModoEnergia(4), std::string("maximo-rendimiento"), "MaxPerformance");
++            t.Equals(ps2x::registro::nombreModoEnergia(5), std::string("modo-juego"), "GameMode");
++            t.Equals(ps2x::registro::nombreModoEnergia(6), std::string("realidad-mixta"), "MixedReality");
++            t.Equals(ps2x::registro::nombreModoEnergia(-1), std::string("desconocido"), "not known yet");
++            t.Equals(ps2x::registro::nombreModoEnergia(9), std::string("desconocido-9"), "a newer mode");
++        });
++
++        tc.Run("S5: processor boost mode names", [](TestCase &t)
++        {
++            t.Equals(ps2x::registro::nombreAumentoCpu(0), std::string("desactivado"), "Disabled");
++            t.Equals(ps2x::registro::nombreAumentoCpu(1), std::string("activado"), "Enabled");
++            t.Equals(ps2x::registro::nombreAumentoCpu(2), std::string("agresivo"), "Aggressive");
++            t.Equals(ps2x::registro::nombreAumentoCpu(3), std::string("eficiente"), "Efficient enabled");
++            t.Equals(ps2x::registro::nombreAumentoCpu(4), std::string("eficiente-agresivo"), "Efficient aggressive");
++            t.Equals(ps2x::registro::nombreAumentoCpu(5), std::string("agresivo-garantizado"), "Aggressive at guaranteed");
++            t.Equals(ps2x::registro::nombreAumentoCpu(6), std::string("eficiente-agresivo-garantizado"),
++                     "Efficient aggressive at guaranteed");
++            t.Equals(ps2x::registro::nombreAumentoCpu(-1), std::string("desconocido"), "unknown");
++            t.Equals(ps2x::registro::nombreAumentoCpu(7), std::string("desconocido-7"), "a newer value");
++        });
++
++        tc.Run("S5: what changed, battery only every 5 points", [](TestCase &t)
++        {
++            const Energia antes = energiaBase();
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, antes), std::string(""), "nothing");
++            Energia e = antes;
++            e.bateria = 76;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string(""), "4 points: no line");
++            e.bateria = 75;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("bateria"), "5 points down: line");
++            e.bateria = 85;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("bateria"), "5 points up: line");
++            e.bateria = -1;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("bateria"), "battery no longer known");
++            e = antes;
++            e.modo = 4;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("modo"), "mode");
++            e.aumentoCpu = 0;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("modo,aumento_cpu"), "mode and boost");
++            e = antes;
++            e.plan = "Alto rendimiento";
++            e.planGuid = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("plan"), "plan (name and guid: one)");
++            e = antes;
++            e.corriente = 1;
++            e.bateria = 81;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("corriente"),
++                     "plugged in: line, the 1 point of battery does not count");
++            e.modo = 0;
++            e.plan = "x";
++            e.aumentoCpu = 1;
++            e.bateria = 50;
++            t.Equals(ps2x::registro::cambiosDeEnergia(antes, e), std::string("modo,plan,aumento_cpu,corriente,bateria"),
++                     "all, in order");
++        });
++
++        tc.Run("S5: the energy line", [](TestCase &t)
++        {
++            t.Equals(ps2x::registro::lineaEnergia(0.24, "inicio", energiaBase()),
++                     std::string("[energia] t=0.2 inicio modo=equilibrado plan=\"Equilibrado\" "
++                                 "plan_guid=381b4222-f694-41f0-9685-ff5bb260df2e aumento_cpu=agresivo corriente=bateria "
++                                 "bateria=80%"),
++                     "on battery");
++            Energia e = energiaBase();
++            e.modo = 5;
++            e.corriente = 1;
++            e.bateria = -1;
++            t.Equals(ps2x::registro::lineaEnergia(95.44, "cambio=modo,corriente", e),
++                     std::string("[energia] t=95.4 cambio=modo,corriente modo=modo-juego plan=\"Equilibrado\" "
++                                 "plan_guid=381b4222-f694-41f0-9685-ff5bb260df2e aumento_cpu=agresivo "
++                                 "corriente=enchufado bateria=no"),
++                     "plugged, no battery");
++            t.Equals(ps2x::registro::lineaEnergia(1.0, "inicio", Energia{}),
++                     std::string("[energia] t=1.0 inicio modo=desconocido plan=desconocido plan_guid=desconocido "
++                                 "aumento_cpu=desconocido corriente=desconocida bateria=no"),
++                     "nothing known");
++        });
++
++        tc.Run("S6: focus lines", [](TestCase &t)
++        {
++            t.Equals(ps2x::registro::lineaFoco(40.06, false), std::string("[ventana] t=40.1 foco perdido"), "lost");
++            t.Equals(ps2x::registro::lineaFoco(52.7, true), std::string("[ventana] t=52.7 foco recuperado"), "back");
++        });
++
++        tc.Run("S7: display line, with and without time", [](TestCase &t)
++        {
++            ps2x::registro::Pantalla p;
++            p.ancho = 1920u;
++            p.alto = 1080u;
++            p.hz = 144u;
++            t.Equals(ps2x::registro::lineaPantalla(-1.0, "principal", p),
++                     std::string("[pantalla] principal 1920x1080 144Hz"), "header");
++            t.Equals(ps2x::registro::lineaPantalla(2.08, "ventana", p),
++                     std::string("[pantalla] t=2.1 ventana 1920x1080 144Hz"), "the window's monitor");
++            t.Equals(ps2x::registro::lineaPantalla(-1.0, "principal", ps2x::registro::Pantalla{}),
++                     std::string("[pantalla] principal desconocida"), "unknown");
++        });
++
++        tc.Run("S7: Vulkan driver versions as each vendor writes them", [](TestCase &t)
++        {
++            t.Equals(ps2x::registro::versionDriverVulkan(0x10DEu, (566u << 22) | (36u << 14)), std::string("566.36"),
++                     "NVIDIA 566.36");
++            t.Equals(ps2x::registro::versionDriverVulkan(0x10DEu, (572u << 22) | (2u << 14)), std::string("572.02"),
++                     "NVIDIA keeps two digits");
++#if defined(_WIN32)
++            t.Equals(ps2x::registro::versionDriverVulkan(0x8086u, (101u << 14) | 6130u), std::string("101.6130"),
++                     "Intel on Windows");
++#endif
++            t.Equals(ps2x::registro::versionDriverVulkan(0x1002u, (2u << 22) | (0u << 12) | 341u), std::string("2.0.341"),
++                     "AMD: Vulkan version");
++            t.Equals(ps2x::registro::versionDriverVulkan(0x1002u, 0u), std::string("desconocido"), "0: unknown");
++        });
++
++        tc.Run("S7: Windows driver version and the GPU line", [](TestCase &t)
++        {
++            const uint64_t amd = (32ull << 48) | (0ull << 32) | (21013ull << 16) | 1000ull;
++            t.Equals(ps2x::registro::versionDriverWindows(amd), std::string("32.0.21013.1000"), "four 16-bit parts");
++            t.Equals(ps2x::registro::versionDriverWindows(0u), std::string("desconocido"), "0: unknown");
++            t.Equals(ps2x::registro::nombreFabricante(0x1002u), std::string("AMD"), "AMD");
++            t.Equals(ps2x::registro::nombreFabricante(0x10DEu), std::string("NVIDIA"), "NVIDIA");
++            t.Equals(ps2x::registro::nombreFabricante(0x8086u), std::string("Intel"), "Intel");
++            t.Equals(ps2x::registro::nombreFabricante(0x1234u), std::string("0x1234"), "other");
++            ps2x::registro::Gpu gpu;
++            gpu.nombre = "AMD Radeon 890M Graphics";
++            gpu.fabricante = 0x1002u;
++            gpu.driver = amd;
++            gpu.memoriaBytes = 512ull << 20;
++            t.Equals(ps2x::registro::lineaGpu(0u, gpu),
++                     std::string("[gpu] adaptador=0 nombre=\"AMD Radeon 890M Graphics\" fabricante=AMD "
++                                 "driver=32.0.21013.1000 memoria=512MB"),
++                     "full");
++            ps2x::registro::Gpu nvidia;
++            nvidia.nombre = "NVIDIA GeForce RTX 4070 Ti";
++            nvidia.fabricante = 0x10DEu;
++            nvidia.driver = (32ull << 48) | (0ull << 32) | (16ull << 16) | 2124ull;
++            t.Equals(ps2x::registro::lineaGpu(0u, nvidia),
++                     std::string("[gpu] adaptador=0 nombre=\"NVIDIA GeForce RTX 4070 Ti\" fabricante=NVIDIA "
++                                 "driver=32.0.16.2124 nvidia=621.24"),
++                     "NVIDIA: also the version NVIDIA shows (last five digits)");
++            nvidia.driver = (31ull << 48) | (0ull << 32) | (15ull << 16) | 5222ull;
++            t.Equals(ps2x::registro::lineaGpu(0u, nvidia),
++                     std::string("[gpu] adaptador=0 nombre=\"NVIDIA GeForce RTX 4070 Ti\" fabricante=NVIDIA "
++                                 "driver=31.0.15.5222 nvidia=552.22"),
++                     "NVIDIA 552.22");
++            gpu.memoriaBytes = 0u;
++            gpu.driver = 0u;
++            gpu.nombre = "";
++            t.Equals(ps2x::registro::lineaGpu(1u, gpu),
++                     std::string("[gpu] adaptador=1 nombre=desconocido fabricante=AMD driver=desconocido"),
++                     "little known");
++        });
++
++#if defined(_WIN32)
++        tc.Run("S5: this PC's power state can be read (plan with its GUID, power line)", [](TestCase &t)
++        {
++            const Energia e = ps2x::registro::leerEnergia();
++            t.IsFalse(e.plan.empty(), "plan name");
++            t.Equals(e.planGuid.size(), size_t{36u}, "plan GUID 8-4-4-4-12");
++            t.IsTrue(e.corriente >= -1 && e.corriente <= 1, "power line");
++            t.IsTrue(e.bateria >= -1 && e.bateria <= 100, "battery");
++            t.IsTrue(e.aumentoCpu >= 0, "boost mode of the plan");
++        });
++#endif
++
++        tc.Run("S2: the log clock counts from the start and goes forward", [](TestCase &t)
++        {
++            const double a = ps2LogSeconds();
++            const double b = ps2LogSeconds();
++            t.IsTrue(a >= 0.0, "not negative");
++            t.IsTrue(b >= a, "monotonic");
++        });
++    });
++}

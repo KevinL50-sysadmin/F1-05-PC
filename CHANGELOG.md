@@ -6,6 +6,71 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-31
+
+### Fixed
+
+- **Frame rate drops in races, introduced in 1.3.0**: with MULTI-CORE PROCESSING on, as it is by default, the game
+  could sleep until the next screen refresh although it already had work to do, and that picture came out late. It
+  showed most at the start and on the main straight. In automated races on the test PC, at PS2 resolution, late
+  pictures went from 16-44 per minute to fewer than 1, with the same drawing work per picture.
+
+### Added
+
+- **QUIT GAME** (SALIR DEL JUEGO in Spanish), the last entry of the main menu, closes the game after the game's own
+  confirmation: "Do you want to quit the game?" X (YES) quits the same way as closing the window, Triangle (NO)
+  goes back to the menu ([#9](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/9)).
+- **Audio system choice and fallback**, for Linux with Proton or Wine: the game tries WASAPI, then DirectSound, then
+  WinMM, and keeps the first one that plays, so a system that fails to open or stays silent no longer leaves the game
+  mute. `audio_backend = auto | wasapi | directsound | winmm` in `config\settings.ini` (environment variable
+  `PS2X_AUDIO_BACKEND`; also the Audio system setting in RecompLauncher) tries that one first and keeps the others as
+  a fallback; it applies the next time the game starts. `F1-05.log` now has `[audio]` lines saying which system
+  opened, on which device and format, and whether the sound is playing. No sound on Linux? Try `directsound` or
+  `winmm` and send `F1-05.log`.
+- **PC SOUND** (SONIDO PC in Spanish), a new page of OPTIONS > PC OPTIONS, both in the main menu and in the pause:
+  AUDIO LATENCY, SOUND OUTPUT, AUDIO SYSTEM and LOG FILE (F1-05.LOG), with DEFAULT VALUES. The audio system and the
+  log are read when the game starts, so their other values say ON RESTART and apply the next time the game starts.
+- **PROCESS PRIORITY** (PRIORIDAD DEL PROCESO in Spanish), the last row of PC OPTIONS > PC SETTINGS: the game's
+  Windows priority, as Task Manager's "Set priority", NORMAL (the default), ABOVE NORMAL or HIGH, applied at once
+  ([#8](https://github.com/KevinL50-sysadmin/F1-05-PC/issues/8)). A higher priority gives the game CPU time first
+  when other programs ask for it; HIGH can take CPU time from other programs. `prioridad = normal | por_encima | alta`
+  in `config\settings.ini` (environment variable `PS2X_PRIORIDAD`; also the Process priority setting in
+  RecompLauncher). At start, NORMAL leaves the priority the game was opened with (for example `start /high` or a
+  priority tool). Each change writes a `[prioridad]` line to `F1-05.log` with the class asked for and the one
+  Windows reports.
+- **Verified disc copy**: every file copied from the disc is written to disk, read back and checked against its CRC32
+  (for the supported SCES-53033 v1.02 dump, against the known value of each of its 119 files); a file that comes out
+  wrong is copied again, up to 3 times, and if it still fails the copy stops with the file named and exit code 3.
+  This guards against files that come out empty or damaged, as seen on Linux with Proton.
+- `F1-05.exe --reparar-iso "path\game.iso"` checks every file of the `data\` folder copied from that disc and copies
+  again only the damaged ones, without copying the whole 3.5 GB (exit code 0 done, 3 a file still does not copy
+  right, 5 no `data\` folder of that disc). `--extraer-iso` on a `data\` folder that already has that disc now checks
+  and repairs it too. The `[arranque]` lines of `F1-05.log` list the files repaired.
+- **RESOLUTION PS2 / 2X / 4X** (RESOLUCIÓN in Spanish) replaces DOUBLE RESOLUTION on PC OPTIONS > PC GRAPHICS
+  (`alta_resolucion = 0 | 1 | 2` in `config\settings.ini`, environment variable `PS2X_GS_ALTA_RES`; also the
+  Resolution setting in RecompLauncher). 2X is the old double resolution (supersampling X4 or more). Both need
+  SUPERSAMPLING at X4 or more first (it is X2 by default, and the row stays on PS2 until you raise it). 4X draws the
+  picture at four times the PS2's width and height and raises SUPERSAMPLING to X16 when chosen; lowering supersampling
+  lowers the resolution again (under X16 to 2X, under X4 to PS2). 4X costs more: it copies a bigger picture every
+  frame (2048 pixels wide instead of 1024). It is meant for desktop graphics cards: on a ROG Ally X (Radeon 890M)
+  supersampling X16 alone, still at PS2 resolution, drops a race to 4-13 fps, so 4X does not fit handheld PCs; if the
+  game slows down, go back to 2X or PS2. It needs the graphics-card renderer (`gs = gpu`, the default) and comes from a small patch of
+  paraLLEl-GS included with its source in `licenses\`.
+- **A more detailed log** (`logs\F1-05.log`), to find out what happened when something goes wrong or the game slows
+  down: the time since the start (`t=`) on the lines written every 10 seconds (graphics, sound, IOP, VU1), the
+  Windows power mode and its changes (also mains or battery and the battery level), when the game window loses or
+  gets back the focus, and the screen, the graphics card with its driver version and the Vulkan driver. The last 5
+  sessions are kept (`F1-05.log`, `F1-05.anterior.log`, `F1-05.anterior-2.log` to `-4.log`).
+- Besides writing `F1-05.log`, the game now prints a short summary to its console output: the `[version]`,
+  `[sistema]`, `[pantalla]`, `[gpu]` and `[opciones]` lines at start, the `[salida]` lines when it closes (the reason
+  and the exit code) and the first line of a crash. Some RecompLauncher crash reports attach that output instead of
+  the log, and before they only had the log's path. `F1-05.log` itself does not change.
+
+### Changed
+
+- AUDIO LATENCY and SOUND OUTPUT (mono) moved from PC SETTINGS to the new PC SOUND page; PC SETTINGS keeps the
+  volume, the vibration and the field of view, and adds the process priority.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

@@ -1,0 +1,34 @@
+diff --git a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+index 35f391e..ef41efb 100644
+--- a/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
++++ b/ps2xTest/src/ps2_f1_opciones_juego_tests.cpp
+@@ -235,9 +235,9 @@ void register_ps2_f1_opciones_juego_tests()
+         });
+ 
+         // portes-f106 T6 (F1 06's patch 0256): RESOLUTION PS2/2X/4X replaces DOUBLE RESOLUTION (alta_resolucion 0/1/2).
+-        // 4X raises supersampling to X16 in the runtime, so the row rebuilds the page to show it; its help warns that
+-        // 4X costs more.
+-        tc.Run("PC GRAPHICS: the RESOLUTION row (PS2/2X/4X) after SUPERSAMPLING, rebuilds the page, warns 4X costs more",
++        // 4X raises supersampling to X16 in the runtime, so the row rebuilds the page to show it; its help says 4X is
++        // for desktop graphics cards (measured on a ROG Ally X, 2026-12-11).
++        tc.Run("PC GRAPHICS: the RESOLUTION row (PS2/2X/4X) after SUPERSAMPLING, rebuilds the page, says 4X is for desktop graphics cards",
+                [](TestCase &t)
+         {
+             const std::string g = f1::opciones_juego::kPaginaGraficosPc;
+@@ -248,11 +248,11 @@ void register_ps2_f1_opciones_juego_tests()
+             t.IsTrue(contiene(g.c_str(), "A.fila(lista, \"alta_resolucion\", T(\"RESOLUCI\\195\\147N\", \"RESOLUTION\"), "
+                                  "{{\"PS2\", 0}, {\"2X\", 1}, {\"4X\", 2}},"),
+                      "its label, Spanish and English, and PS2/2X/4X = 0/1/2");
+-            t.IsTrue(contiene(g.c_str(), "4X: cuatro veces; sube el supersampling a X16 y cuesta m\\195\\161s (copia una imagen "
+-                                 "mayor cada fotograma).\","),
+-                     "the help warns that 4X costs more (Spanish)");
+-            t.IsTrue(contiene(g.c_str(), "4X: four times; raises supersampling to X16 and costs more (copies a bigger picture "
+-                                 "every frame).\"), A.rehacer)"),
++            t.IsTrue(contiene(g.c_str(), "4X: cuatro veces y supersampling X16; para gr\\195\\161ficas de sobremesa (en una ROG "
++                                 "Ally X no llega a 15 fps).\","),
++                     "the help says 4X is for desktop graphics cards, measured on the Ally X (Spanish)");
++            t.IsTrue(contiene(g.c_str(), "4X: four times with supersampling X16; for desktop graphics cards (under 15 fps on a ROG "
++                                 "Ally X).\"), A.rehacer)"),
+                      "and in English; the row rebuilds the page (4X raises SUPERSAMPLING to X16)");
+             t.IsFalse(contiene(g.c_str(), "DOBLE RESOLUCI") || contiene(g.c_str(), "DOUBLE RESOLUTION"), "no DOUBLE RESOLUTION left");
+             t.IsTrue(contiene(f1::opciones_juego::kPaginaOpcionesPc, "Filtro de imagen, supersampling, resoluci\\195\\179n, "),
